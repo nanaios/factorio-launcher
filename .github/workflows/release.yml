@@ -42,6 +42,8 @@ jobs:
           $dir = "factorio-launcher-$env:TAG-windows-x64"
           New-Item -ItemType Directory $dir | Out-Null
           Copy-Item target/release/factorio-launcher.exe, README.md, LICENSE $dir
+          # 実行ファイルに埋め込んだ Titillium Web のライセンス（OFL は同梱が条件）
+          Copy-Item crates/app/assets/fonts/OFL.txt "$dir/LICENSE-TitilliumWeb.txt"
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
 
       - name: GitHub Release を作る

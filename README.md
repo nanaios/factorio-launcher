@@ -61,6 +61,9 @@ docs/
 
 [MIT](LICENSE)
 
+同梱しているフォント [Titillium Web](https://fonts.google.com/specimen/Titillium+Web)（Accademia di Belle Arti di Urbino）は
+SIL Open Font License 1.1 です（[crates/app/assets/fonts/OFL.txt](crates/app/assets/fonts/OFL.txt)）。
+
 ## 免責
 
 これは非公式のファンメイドツールです。Wube Software とは関係ありません。

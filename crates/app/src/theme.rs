@@ -171,17 +171,27 @@ fn visuals() -> Visuals {
     v
 }
 
-/// 日本語が表示できるよう、OS のフォントを読み込む。
+/// 同梱の Titillium Web（SIL Open Font License。`assets/fonts/OFL.txt`）。Factorio の UI と同じ書体。
+const TITILLIUM_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/TitilliumWeb-SemiBold.ttf");
+const TITILLIUM_BOLD: &[u8] = include_bytes!("../assets/fonts/TitilliumWeb-Bold.ttf");
+
+/// フォントを登録する。
 ///
-/// 英数字は Segoe UI、日本語は游ゴシック（なければメイリオ）。どれもなければ egui の既定のフォントと
-/// eframe のシステムフォントへのフォールバックに任せる。
+/// 英数字は同梱の Titillium Web（本文は SemiBold、太字は Bold。Factorio と同じ使い分け）。
+/// Titillium Web には日本語がないので、OS の游ゴシック（なければメイリオ）を後ろに続ける。
+/// 日本語のフォントが見つからない環境では、eframe のシステムフォントへのフォールバックに任せる。
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let defaults = fonts.families[&FontFamily::Proportional].clone();
 
-    let latin = load_first(&mut fonts, &[("segoe-ui", "segoeui.ttf", 0)]);
-    let latin_bold =
-        load_first(&mut fonts, &[("segoe-ui-bold", "segoeuib.ttf", 0)]).or(latin.clone());
+    for (name, bytes) in [
+        ("titillium-semibold", TITILLIUM_SEMIBOLD),
+        ("titillium-bold", TITILLIUM_BOLD),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+    }
     let japanese = load_first(
         &mut fonts,
         &[("yu-gothic", "YuGothM.ttc", 0), ("meiryo", "meiryo.ttc", 0)],
@@ -195,19 +205,19 @@ fn install_fonts(ctx: &egui::Context) {
     )
     .or(japanese.clone());
 
-    let family = |names: [Option<String>; 2]| -> Vec<String> {
-        names
-            .into_iter()
-            .flatten()
+    let family = |latin: &str, japanese: Option<String>| -> Vec<String> {
+        std::iter::once(latin.to_owned())
+            .chain(japanese)
             .chain(defaults.iter().cloned())
             .collect()
     };
+    fonts.families.insert(
+        FontFamily::Proportional,
+        family("titillium-semibold", japanese),
+    );
     fonts
         .families
-        .insert(FontFamily::Proportional, family([latin, japanese]));
-    fonts
-        .families
-        .insert(bold_family(), family([latin_bold, japanese_bold]));
+        .insert(bold_family(), family("titillium-bold", japanese_bold));
     ctx.set_fonts(fonts);
 }
 

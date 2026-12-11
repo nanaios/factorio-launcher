@@ -69,7 +69,10 @@ pub struct LauncherApp {
     data_dir: DataDir,
     store: ProfileStore,
     settings: Settings,
-    installs: Vec<FactorioInstall>,
+    /// 設定で手動指定した Factorio（指定がないか、その場所にないときは `None`）
+    manual_install: Option<FactorioInstall>,
+    /// 自動で見つけた Factorio（手動指定とは別に持ち、設定ダイアログに並べる）
+    detected: Vec<FactorioInstall>,
     profiles: Vec<Profile>,
     selected: Option<String>,
     /// 選択中のプロファイルのセーブ一覧（選択を変えたときに読み直す）
@@ -100,7 +103,8 @@ impl LauncherApp {
         let mut app = Self {
             store: ProfileStore::new(data_dir.profiles_dir()),
             data_dir,
-            installs: Vec::new(),
+            manual_install: None,
+            detected: Vec::new(),
             profiles: Vec::new(),
             selected: settings.last_profile.clone(),
             settings,
@@ -121,18 +125,22 @@ impl LauncherApp {
     // 状態の更新
 
     fn detect_factorio(&mut self) {
-        self.installs = factorio::detect(self.settings.factorio_exe.as_deref());
+        self.manual_install = self
+            .settings
+            .factorio_exe
+            .as_deref()
+            .and_then(|exe| FactorioInstall::from_exe(exe, InstallSource::Manual).ok());
+        self.detected = factorio::detect_auto();
     }
 
-    /// 使う Factorio。手動指定が有効ならそれ（`detect` が先頭に置く）、なければ最初に見つかったもの。
+    /// 使う Factorio。手動指定が有効ならそれ、なければ最初に見つかったもの。
     fn active_install(&self) -> Option<&FactorioInstall> {
-        self.installs.first()
+        self.manual_install.as_ref().or(self.detected.first())
     }
 
     /// 手動指定したのに、その場所に Factorio がない。
     fn manual_exe_missing(&self) -> bool {
-        self.settings.factorio_exe.is_some()
-            && self.active_install().map(|i| i.source) != Some(InstallSource::Manual)
+        self.settings.factorio_exe.is_some() && self.manual_install.is_none()
     }
 
     fn reload_profiles(&mut self) {
@@ -501,40 +509,39 @@ impl LauncherApp {
                 )
                 .on_disabled_hover_text("ゲームの起動は次のマイルストーン（M3）で対応します");
 
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.vertical(|ui| self.factorio_status(ui));
-                });
+                // 使う Factorio の詳細は設定ダイアログに出す。ここには遊べない理由だけを出す
+                if self.active_install().is_none() {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.colored_label(
+                            color::WARNING,
+                            "Factorio が見つかりません。右上の「設定」で場所を指定してください",
+                        );
+                    });
+                }
             });
         });
     }
 
+    /// 設定ダイアログに出す、いま使っている Factorio。
     fn factorio_status(&self, ui: &mut Ui) {
         match self.active_install() {
             Some(install) => {
                 ui.label(
-                    RichText::new(format!("Factorio {}", install.summary()))
-                        .text_style(egui::TextStyle::Button)
+                    RichText::new(format!("使用中: Factorio {}", install.summary()))
                         .color(color::HEADING),
                 );
                 ui.label(weak(install.exe.display().to_string()).small());
             }
             None => {
                 ui.colored_label(color::WARNING, "Factorio が見つかりません");
-                ui.label(weak("右上の「設定」から factorio.exe の場所を指定してください").small());
             }
         }
         if self.manual_exe_missing() {
             ui.colored_label(
                 color::WARNING,
-                RichText::new("設定で指定した factorio.exe が見つからないため、自動検出したものを使っています").small(),
-            );
-        }
-        if self.data_dir.is_overridden() {
-            ui.label(
-                weak(format!(
-                    "データフォルダ: {}",
-                    self.data_dir.root().display()
-                ))
+                RichText::new(
+                    "指定した factorio.exe が見つからないため、自動で見つけたものを使っています",
+                )
                 .small(),
             );
         }
@@ -652,6 +659,8 @@ impl LauncherApp {
         let mut open_data_dir = false;
         let ((closed, saved), close) = dialog(ctx, "settings", "設定", 560.0, |ui| {
             heading(ui, "Factorio 本体");
+            self.factorio_status(ui);
+            ui.add_space(6.0);
             ui.label(weak("factorio.exe の場所。空欄なら自動で探します。"));
             ui.add(
                 TextEdit::singleline(exe)
@@ -662,11 +671,7 @@ impl LauncherApp {
                 ui.colored_label(color::ERROR, error);
             }
 
-            let detected: Vec<_> = self
-                .installs
-                .iter()
-                .filter(|i| i.source != InstallSource::Manual)
-                .collect();
+            let detected = &self.detected;
             ui.add_space(4.0);
             if detected.is_empty() {
                 ui.label(weak("自動では見つかりませんでした"));

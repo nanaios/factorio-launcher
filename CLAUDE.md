@@ -24,6 +24,8 @@ cargo test --workspace
 - コメント・ドキュメント・コミットメッセージは日本語
 - core に egui を持ち込まない
 - Factorio 本体の画像・アイコン・音声をリポジトリに入れない（見た目は色と形で寄せる）
+- 同梱フォント（Titillium Web）は Google Fonts のリポジトリから入れたもの。Factorio の `data/core/fonts` からはコピーしない。
+  フォントを足すときは OFL などのライセンス文も `crates/app/assets/fonts/` に置き、`release.yml` で zip に入れる
 - 本物の `%APPDATA%\Factorio` を書き換える処理は、必ず開発用データフォルダで先に試す
 
 ## 開発時の注意

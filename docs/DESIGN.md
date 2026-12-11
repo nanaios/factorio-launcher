@@ -161,16 +161,20 @@ Space Age を持っていない Steam 版では `data\` に `base` と `core` �
   - egui の「無効な部品を半透明にする」処理は切り（`disabled_alpha = 1.0`）、無効時の色は部品ごとに決める
   - プロファイルのアイコンは画像を使わず、ID から決まる色の四角に名前の頭文字を描く
 - フォント:
-  - 今は OS のフォントを起動時に読み込んでいる。英数字は Segoe UI（太字は Segoe UI Bold）、
-    日本語は游ゴシック Medium / Bold（なければメイリオ）。見つからない環境では egui の既定フォントと
-    eframe のシステムフォントへのフォールバックに任せる
-  - Factorio に近づけるなら、英数字に Titillium Web（SIL Open Font License）を同梱する案がある（未着手）
+  - 英数字は Factorio と同じ Titillium Web を同梱し、実行ファイルに埋め込む（`app/assets/fonts/`）。
+    本文は SemiBold、見出しとボタンは Bold（Factorio と同じ使い分け）。入手元は Google Fonts の
+    リポジトリ（github.com/google/fonts の `ofl/titilliumweb`）。ライセンスは SIL Open Font License 1.1 で、
+    `OFL.txt` をリポジトリとリリースの zip（`LICENSE-TitilliumWeb.txt`）に入れる
+  - Titillium Web には日本語がないので、日本語は OS の游ゴシック Medium / Bold（なければメイリオ）を続けて読む。
+    見つからない環境では eframe のシステムフォントへのフォールバックに任せる
 - **Factorio 本体の画像・アイコン・音声は同梱しない**（Wube Software の著作物）。見た目は色と形で寄せる
 - 画面構成（CurseForge のインスタンス画面に相当）:
   - 左: プロファイル一覧（アイコン・名前・最終プレイか作成の日時）と「新規作成」「複製」「削除」
   - 右: 選択中のプロファイルの詳細。タブで「Mod」「セーブ」「設定」（設定タブは名前の変更とフォルダを開く）
-  - 右上: 「設定」ボタン。Factorio の場所の指定とデータフォルダの表示
-  - 下: 使う Factorio のバージョンと場所。右下に大きな「プレイ」ボタン（M3 までは無効）。起動中は「プレイ中」と表示
+  - 右上: 「設定」ボタン。使用中の Factorio（バージョン・場所）、Factorio の場所の指定、自動で見つけた Factorio の一覧、
+    データフォルダを出す
+  - 右下: 大きな「プレイ」ボタン（M3 までは無効）。起動中は「プレイ中」と表示。下の帯には普段は何も出さず、
+    Factorio が見つからないときだけ警告を出す
 
 ## 10. クレート構成
 

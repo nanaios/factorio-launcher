@@ -121,29 +121,36 @@ fn read_base_version(data_dir: &Path) -> Option<Version> {
 
 /// Factorio を探す。見つかった順（手動指定 → Steam → スタンドアロン）に並べ、同じものは 1 つにまとめる。
 pub fn detect(manual_exe: Option<&Path>) -> Vec<FactorioInstall> {
-    let mut found: Vec<FactorioInstall> = Vec::new();
-    let mut push = |install: FactorioInstall| {
+    let manual =
+        manual_exe.and_then(|exe| FactorioInstall::from_exe(exe, InstallSource::Manual).ok());
+    let mut found: Vec<FactorioInstall> = manual.into_iter().collect();
+    push_unique(&mut found, detect_auto());
+    found
+}
+
+/// 手動指定を除き、Steam → スタンドアロンの順に自動で探す。
+pub fn detect_auto() -> Vec<FactorioInstall> {
+    let mut found = Vec::new();
+    let steam = steam_factorio_roots()
+        .into_iter()
+        .filter_map(|root| FactorioInstall::from_root(&root, InstallSource::Steam));
+    let standalone = standalone_roots()
+        .into_iter()
+        .filter_map(|root| FactorioInstall::from_root(&root, InstallSource::Standalone));
+    push_unique(&mut found, steam.chain(standalone));
+    found
+}
+
+/// 同じ実行ファイルを重ねずに足す。
+fn push_unique(
+    found: &mut Vec<FactorioInstall>,
+    installs: impl IntoIterator<Item = FactorioInstall>,
+) {
+    for install in installs {
         if !found.iter().any(|f| same_file(&f.exe, &install.exe)) {
             found.push(install);
         }
-    };
-
-    if let Some(exe) = manual_exe
-        && let Ok(install) = FactorioInstall::from_exe(exe, InstallSource::Manual)
-    {
-        push(install);
     }
-    for root in steam_factorio_roots() {
-        if let Some(install) = FactorioInstall::from_root(&root, InstallSource::Steam) {
-            push(install);
-        }
-    }
-    for root in standalone_roots() {
-        if let Some(install) = FactorioInstall::from_root(&root, InstallSource::Standalone) {
-            push(install);
-        }
-    }
-    found
 }
 
 /// Steam ライブラリの中にある Factorio のインストール先の候補。
