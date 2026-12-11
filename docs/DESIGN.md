@@ -74,20 +74,28 @@ write-data=C:\Users\<user>\AppData\Roaming\factorio-launcher\profiles\<id>
 
 ## 5. Factorio 本体の検出
 
-探す順番:
+探す順番（実装: `core/src/factorio.rs`）:
 
-1. 設定で手動指定されたパス
-2. Steam: `libraryfolders.vdf` からライブラリを列挙し、`steamapps\common\Factorio\bin\x64\factorio.exe` を探す
-3. スタンドアロン: `C:\Program Files\Factorio\bin\x64\factorio.exe`
-4. レジストリのアンインストール情報（未検証）
+1. 設定で手動指定されたパス（`launcher.toml` の `factorio_exe`）
+2. Steam: Steam 本体のフォルダ（既定の `C:\Program Files (x86)\Steam` などと、レジストリ
+   `HKCU\Software\Valve\Steam` の `SteamPath`）にある `steamapps\libraryfolders.vdf` からライブラリを列挙し、
+   `steamapps\common\Factorio\bin\x64\factorio.exe` を探す（確認済み: Steam 版 2.1.25）
+   - `SteamPath` は `c:/program files (x86)/steam` のように小文字・スラッシュ区切りで入っているので、既定のパスを先に試す
+3. スタンドアロン: `C:\Program Files\Factorio\bin\x64\factorio.exe`（`%ProgramFiles%` も見る）
+4. レジストリのアンインストール情報（未実装・未検証）
+
+同じ実行ファイルが複数の経路で見つかったら 1 つにまとめる。手動指定したパスに Factorio がないときは
+自動検出したものを使い、画面に警告を出す。
 
 バージョンは `<インストール先>\data\base\info.json` の `version` で読む（例: `2.1.25`）。
-DLC の有無は `data\space-age` などのフォルダがあるかで判定する。
+拡張（DLC）の有無は `data\space-age\info.json` などがあるかで判定する。
+Space Age を持っていない Steam 版では `data\` に `base` と `core` しかないことを確認した。
 
 ## 6. Mod の扱い
 
 - Mod 本体は `cache/mods/<name>_<version>.zip` に 1 回だけ保存する
 - プロファイルの `mods/` には **ハードリンク** を張る（同じドライブなら容量を食わない）。別ドライブならコピー
+  - プロファイルの複製は今はフォルダを丸ごとコピーしている。M4 で Mod の zip はコピーではなくハードリンクにする
   - Windows のシンボリックリンクは開発者モードか管理者権限が必要なので使わない
 - `mods/mod-list.json` はランチャーが生成する。形式は `{"mods":[{"name":"base","enabled":true}, ...]}`
 - 組み込み Mod（`base` `space-age` `quality` `elevated-rails`）は zip を持たず、`mod-list.json` の有効/無効だけ管理する
@@ -106,6 +114,7 @@ DLC の有無は `data\space-age` などのフォルダがあるかで判定す�
 
 - セーブは zip。中に `preview.jpg`（サムネイル）、`level.dat*`、`level-init.dat` などが入っている
 - 一覧ではサムネイル・更新日時・ファイルサイズを表示する
+  - 今は名前（拡張子なし）・更新日時・サイズを新しい順に表示している（`core/src/saves.rs`）。サムネイルは M6
 - 使用 Mod の一覧はセーブのヘッダー（`level-init.dat` / `level.dat0`）に入っている。読み取りは後回しにし、最初は `--sync-mods` を使う案も検討する
 
 ## 8. ランチャーのデータ配置
@@ -118,31 +127,50 @@ DLC の有無は `data\space-age` などのフォルダがあるかで判定す�
     thumbnails\              Mod Portal のサムネイル
   profiles\
     <id>\
-      profile.toml           プロファイルの名前・アイコン・作成日・最後に遊んだセーブ
+      profile.toml           プロファイルの名前・作成日時・最後に遊んだ日時とセーブ
       config\config.ini      方式 A 用の Factorio 設定
       mods\                  ハードリンクされた Mod + mod-list.json + mod-settings.dat
       saves\
 ```
 
-開発中は環境変数（例: `FACTORIO_LAUNCHER_DATA_DIR`）でデータの場所を `dev-data/` に変えられるようにして、本物のデータを触らない。
+- `launcher.toml` は `factorio_exe`（手動指定した実行ファイル）と `last_profile`（最後に選んだプロファイル）。
+  知らない項目は無視し、足りない項目は既定値で読む
+- `profile.toml` は `name` / `created_at` / `last_played_at` / `last_save`。日時は RFC 3339（UTC）
+- プロファイルの ID はフォルダ名。名前の ASCII 英数字を小文字にして残りを `-` にしたもの（`Krastorio 2` → `krastorio-2`）。
+  英数字が残らない名前（日本語だけなど）は `profile`。重複したら `-2` `-3` を付ける。名前を変えても ID は変えない
+- 削除は `profiles\` 直下の、`profile.toml` があるフォルダだけを対象にする（中のセーブごと消える。確認ダイアログを出す）
+- 複製ではログ（`factorio-current.log` など）・`.lock`・`temp\` をコピーしない
+- `config\config.ini` の `[path]` はプロファイルのフォルダを指すので、複製するとずれる。M3 では起動のたびに書き直す
+
+開発中は環境変数 `FACTORIO_LAUNCHER_DATA_DIR` でデータの場所を変え、本物のデータを触らない。
+`.cargo/config.toml` でこの変数をリポジトリ直下の `dev-data/` に向けているので、`cargo run` では自動で `dev-data/` を使う
+（ビルドした exe を直接起動したときは `%APPDATA%\factorio-launcher`）。
 
 ## 9. Factorio 風 UI の方針
 
-- テーマは egui の `Visuals` / `Style` を上書きし、足りない部分は `Painter` で自前描画する
+- テーマは egui の `Visuals` / `Style` を上書きし（`app/src/theme.rs`）、足りない部分は `Painter` で自前描画する（`app/src/widgets.rs`）
 - 見た目の要素:
   - 外側はダークグレーのパネル、内側は一段暗いくぼんだパネル
-  - 枠は左上が明るく右下が暗い面取り（ベベル）
-  - 見出しはクリーム色の太字、ホバーはオレンジ
-  - 「プレイ」など決定は緑、「戻る」「削除」は赤のボタン
+  - 枠は左上が明るく右下が暗い面取り（ベベル）。線は 1 物理ピクセルの塗りつぶしで描き、拡大率 125% などでもにじませない
+  - 見出しはクリーム色（`#FFE6C0`）の太字、ホバーはオレンジ
+  - ボタンは明るい灰色の地に黒い太字。押すと面取りが反転して文字が 1px 沈む
+  - 「プレイ」など決定は緑、「戻る」「削除」は赤のボタン。ダイアログは戻るを左、決定を右に置く
+  - 入力欄は Factorio と同じく明るい灰色の地に黒文字
   - ウィンドウのタイトルバーにドラッグハンドル風の縞模様
+  - キーボードでフォーカスしたボタン・タブ・リスト項目はホバーと同じ色にする
+  - egui の「無効な部品を半透明にする」処理は切り（`disabled_alpha = 1.0`）、無効時の色は部品ごとに決める
+  - プロファイルのアイコンは画像を使わず、ID から決まる色の四角に名前の頭文字を描く
 - フォント:
-  - 英数字は Titillium Web（SIL Open Font License）を同梱
-  - egui の既定フォントには日本語が入っていないので、Noto Sans JP（OFL）を同梱するか、Yu Gothic / Meiryo をフォールバックとして読み込む
+  - 今は OS のフォントを起動時に読み込んでいる。英数字は Segoe UI（太字は Segoe UI Bold）、
+    日本語は游ゴシック Medium / Bold（なければメイリオ）。見つからない環境では egui の既定フォントと
+    eframe のシステムフォントへのフォールバックに任せる
+  - Factorio に近づけるなら、英数字に Titillium Web（SIL Open Font License）を同梱する案がある（未着手）
 - **Factorio 本体の画像・アイコン・音声は同梱しない**（Wube Software の著作物）。見た目は色と形で寄せる
 - 画面構成（CurseForge のインスタンス画面に相当）:
-  - 左: プロファイル一覧（アイコン・名前・Factorio バージョン・Mod 数）
-  - 右: 選択中のプロファイルの詳細。タブで「Mod」「セーブ」「設定」
-  - 右下: 大きな「プレイ」ボタン。起動中は「プレイ中」と表示
+  - 左: プロファイル一覧（アイコン・名前・最終プレイか作成の日時）と「新規作成」「複製」「削除」
+  - 右: 選択中のプロファイルの詳細。タブで「Mod」「セーブ」「設定」（設定タブは名前の変更とフォルダを開く）
+  - 右上: 「設定」ボタン。Factorio の場所の指定とデータフォルダの表示
+  - 下: 使う Factorio のバージョンと場所。右下に大きな「プレイ」ボタン（M3 までは無効）。起動中は「プレイ中」と表示
 
 ## 10. クレート構成
 
@@ -151,15 +179,19 @@ DLC の有無は `data\space-age` などのフォルダがあるかで判定す�
 | `factorio-launcher-core` | UI に依存しないロジック。単体テストはここに書く |
 | `factorio-launcher` | egui アプリ。テーマ・画面・core の呼び出し |
 
+使っているクレート:
+`serde` / `serde_json` / `toml`（設定とメタデータ）、`dirs`（`%APPDATA%` の場所）、`jiff`（日時）、
+`thiserror`（エラー型）、`winreg`（Windows のみ。Steam の場所）、`tempfile`（テストのみ）
+
 使う予定のクレート（必要になった時点で追加する）:
-`serde` / `serde_json` / `toml`（設定とメタデータ）、`directories`（データフォルダ）、`zip`（セーブ・Mod）、
-`ureq` か `reqwest`（Mod Portal）、`sha1`、`thiserror` / `anyhow`、`image`（サムネイル）、`tracing`（ログ）
+`zip`（セーブ・Mod）、`ureq` か `reqwest`（Mod Portal）、`sha1`、`image`（サムネイル）、`tracing`（ログ）、
+`rfd`（ファイル選択ダイアログ。今は factorio.exe のパスを入力欄に貼る）
 
 ## 11. ロードマップ
 
 - [x] **M0 開発準備**: リポジトリ、Cargo ワークスペース、CI、リリース用ワークフロー
-- [ ] **M1 UI の土台**: Factorio 風テーマ（色・枠・ボタン・フォント）と画面の骨組み
-- [ ] **M2 プロファイル**: Factorio の検出、プロファイルの作成・一覧・複製・削除
+- [x] **M1 UI の土台**: Factorio 風テーマ（色・枠・ボタン・フォント）と画面の骨組み
+- [x] **M2 プロファイル**: Factorio の検出、プロファイルの作成・一覧・複製・削除
 - [ ] **M3 起動**: 方式 A での起動、プレイ中/終了の検知、既存データの取り込み
 - [ ] **M4 Mod 管理**: ローカル zip の追加、有効/無効、`mod-list.json` の生成
 - [ ] **M5 Mod Portal**: 検索・ダウンロード・依存関係の解決・更新確認

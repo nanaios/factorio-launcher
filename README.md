@@ -4,7 +4,8 @@ Factorio の **Mod 構成とセーブデータを「プロファイル」とし�
 Rust + [egui](https://github.com/emilk/egui) 製で、UI は Factorio のゲーム内 GUI に寄せた見た目を目指しています。
 
 > [!NOTE]
-> 開発を始めたばかりで、まだ使える機能はありません。進み具合は [docs/DESIGN.md](docs/DESIGN.md) のロードマップを見てください。
+> 開発中です。今できるのは Factorio 本体の検出と、プロファイルの作成・複製・名前の変更・削除、セーブの一覧表示までで、
+> ゲームの起動や Mod の管理はまだできません。進み具合は [docs/DESIGN.md](docs/DESIGN.md) のロードマップを見てください。
 
 ## 予定している機能
 
@@ -29,6 +30,10 @@ Rust + [egui](https://github.com/emilk/egui) 製で、UI は Factorio のゲー�
 cargo run -p factorio-launcher          # 開発版を起動
 cargo build --release                   # target/release/factorio-launcher.exe を作る
 ```
+
+`cargo run` で起動したときは、データ（プロファイルや設定）をリポジトリ直下の `dev-data/` に置きます
+（`.cargo/config.toml` で環境変数 `FACTORIO_LAUNCHER_DATA_DIR` を設定しています）。
+ビルドした exe を直接起動したときは `%APPDATA%\factorio-launcher` を使います。
 
 開発時のチェック:
 

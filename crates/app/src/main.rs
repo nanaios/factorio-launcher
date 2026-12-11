@@ -1,6 +1,10 @@
 // リリースビルドではコンソールウィンドウを出さない
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app;
+mod theme;
+mod widgets;
+
 use eframe::egui;
 use factorio_launcher_core::APP_NAME;
 
@@ -8,21 +12,15 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([800.0, 500.0]),
+            .with_inner_size([1100.0, 680.0])
+            .with_min_inner_size([860.0, 540.0]),
+        // 拡大率の高いノート PC でも画面からはみ出しにくいよう、中央に出す
+        centered: true,
         ..Default::default()
     };
-    eframe::run_native(APP_NAME, options, Box::new(|_cc| Ok(Box::new(LauncherApp))))
-}
-
-/// 開発前準備用の仮アプリ。Factorio 風テーマと画面は今後ここから作る。
-struct LauncherApp;
-
-impl eframe::App for LauncherApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(APP_NAME);
-            ui.label("Work in progress");
-        });
-    }
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(|cc| Ok(Box::new(app::LauncherApp::new(cc)))),
+    )
 }

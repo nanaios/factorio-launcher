@@ -1,0 +1,4 @@
+# cargo run / cargo test で起動したときは、データフォルダをリポジトリ直下の dev-data/ に向ける。
+# 本物の %APPDATA%\factorio-launcher を開発中に触らないため（ビルドした exe を直接起動したときは効かない）。
+[env]
+FACTORIO_LAUNCHER_DATA_DIR = { value = "dev-data", relative = true }

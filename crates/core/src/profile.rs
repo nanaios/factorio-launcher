@@ -1,0 +1,432 @@
+//! プロファイル（Mod 構成・セーブ・Mod 設定をまとめた単位）の作成・一覧・複製・削除。
+//!
+//! 1 プロファイル = `profiles/<id>/` のフォルダ 1 つ。
+//!
+//! ```text
+//! profiles/<id>/
+//!   profile.toml   名前や作成日時（ProfileMeta）
+//!   mods/          Mod と mod-list.json・mod-settings.dat
+//!   saves/
+//!   config/        起動用の config.ini（M3 で起動のたびに作る）
+//! ```
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result, error::IoResultExt, fs_util};
+
+/// プロファイル名の最大文字数。
+pub const MAX_NAME_CHARS: usize = 64;
+
+const META_FILE: &str = "profile.toml";
+
+/// 複製のときにコピーしないもの。Factorio が実行中に作る一時ファイルやログ。
+const SKIP_ON_DUPLICATE: &[&str] = &[
+    META_FILE,
+    ".lock",
+    "factorio-current.log",
+    "factorio-previous.log",
+    "temp",
+];
+
+/// `profile.toml` の中身。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileMeta {
+    pub name: String,
+    pub created_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_played_at: Option<Timestamp>,
+    /// 最後に遊んだセーブのファイル名（`saves/` からの相対）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_save: Option<String>,
+}
+
+/// フォルダと結びついたプロファイル。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    /// フォルダ名。プロファイルを指す ID として使う。
+    pub id: String,
+    pub dir: PathBuf,
+    pub meta: ProfileMeta,
+}
+
+impl Profile {
+    pub fn name(&self) -> &str {
+        &self.meta.name
+    }
+
+    pub fn mods_dir(&self) -> PathBuf {
+        self.dir.join("mods")
+    }
+
+    pub fn saves_dir(&self) -> PathBuf {
+        self.dir.join("saves")
+    }
+
+    pub fn config_dir(&self) -> PathBuf {
+        self.dir.join("config")
+    }
+
+    /// `saves/` の中のセーブを新しい順に並べる。
+    pub fn saves(&self) -> Result<Vec<crate::SaveFile>> {
+        crate::saves::list_saves(&self.saves_dir())
+    }
+
+    fn meta_file(&self) -> PathBuf {
+        self.dir.join(META_FILE)
+    }
+
+    fn save_meta(&self) -> Result<()> {
+        let path = self.meta_file();
+        let text = toml::to_string_pretty(&self.meta).map_err(|e| Error::Parse {
+            path: path.clone(),
+            message: e.to_string(),
+        })?;
+        fs_util::write_atomic(&path, text.as_bytes())
+    }
+
+    fn load(dir: &Path) -> Result<Self> {
+        let path = dir.join(META_FILE);
+        let text = fs::read_to_string(&path).at(&path)?;
+        let meta = toml::from_str(&text).map_err(|e| Error::Parse {
+            path: path.clone(),
+            message: e.message().to_owned(),
+        })?;
+        Ok(Self {
+            id: dir
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            dir: dir.to_owned(),
+            meta,
+        })
+    }
+}
+
+/// [`ProfileStore::list`] の結果。
+#[derive(Debug, Default)]
+pub struct ProfileList {
+    /// 名前順に並べたプロファイル。
+    pub profiles: Vec<Profile>,
+    /// `profile.toml` が壊れていて読めなかったもの。
+    pub broken: Vec<Error>,
+}
+
+/// `profiles/` フォルダの中のプロファイルを扱う。
+#[derive(Clone, Debug)]
+pub struct ProfileStore {
+    dir: PathBuf,
+}
+
+impl ProfileStore {
+    pub fn new(profiles_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: profiles_dir.into(),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// プロファイルを名前順に並べる。`profile.toml` のないフォルダは無視する。
+    pub fn list(&self) -> Result<ProfileList> {
+        let mut list = ProfileList::default();
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(list),
+            Err(e) => return Err(e).at(&self.dir),
+        };
+        for entry in entries {
+            let dir = entry.at(&self.dir)?.path();
+            if !dir.join(META_FILE).is_file() {
+                continue;
+            }
+            match Profile::load(&dir) {
+                Ok(profile) => list.profiles.push(profile),
+                Err(e) => list.broken.push(e),
+            }
+        }
+        list.profiles.sort_by(|a, b| {
+            a.meta
+                .name
+                .to_lowercase()
+                .cmp(&b.meta.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(list)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Profile> {
+        let dir = self.dir.join(id);
+        if !is_valid_id(id) || !dir.join(META_FILE).is_file() {
+            return Err(Error::ProfileNotFound(id.to_owned()));
+        }
+        Profile::load(&dir)
+    }
+
+    /// 空のプロファイルを作る。
+    pub fn create(&self, name: &str) -> Result<Profile> {
+        let name = validate_name(name)?;
+        let profile = self.reserve(&name)?;
+        for dir in [profile.mods_dir(), profile.saves_dir()] {
+            fs::create_dir_all(&dir).at(&dir)?;
+        }
+        profile.save_meta()?;
+        Ok(profile)
+    }
+
+    /// Mod・セーブ・設定ごとコピーした新しいプロファイルを作る。
+    pub fn duplicate(&self, source: &Profile, new_name: &str) -> Result<Profile> {
+        let name = validate_name(new_name)?;
+        let mut profile = self.reserve(&name)?;
+        let copied = fs_util::copy_dir_all(&source.dir, &profile.dir, &|entry| {
+            SKIP_ON_DUPLICATE.contains(&entry)
+        });
+        if let Err(e) = copied {
+            // 途中まで作ったフォルダは残さない
+            let _ = fs::remove_dir_all(&profile.dir);
+            return Err(e);
+        }
+        profile.meta.last_save.clone_from(&source.meta.last_save);
+        profile.save_meta()?;
+        Ok(profile)
+    }
+
+    pub fn rename(&self, profile: &mut Profile, new_name: &str) -> Result<()> {
+        profile.meta.name = validate_name(new_name)?;
+        profile.save_meta()
+    }
+
+    /// プロファイルのフォルダを中身（セーブも含む）ごと削除する。元に戻せない。
+    pub fn delete(&self, profile: &Profile) -> Result<()> {
+        // 念のため、profiles/ の直下にある本物のプロファイルだけを消す
+        let inside_store = profile.dir.parent() == Some(self.dir.as_path());
+        if !inside_store || !is_valid_id(&profile.id) || !profile.meta_file().is_file() {
+            return Err(Error::NotAProfileDir(profile.dir.clone()));
+        }
+        fs::remove_dir_all(&profile.dir).at(&profile.dir)
+    }
+
+    /// 名前から ID を決めてフォルダを作る（中身はまだ空）。
+    fn reserve(&self, name: &str) -> Result<Profile> {
+        fs::create_dir_all(&self.dir).at(&self.dir)?;
+        let base = slugify(name);
+        for n in 1u32.. {
+            let id = if n == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{n}")
+            };
+            let dir = self.dir.join(&id);
+            match fs::create_dir(&dir) {
+                Ok(()) => {
+                    return Ok(Profile {
+                        id,
+                        dir,
+                        meta: ProfileMeta {
+                            name: name.to_owned(),
+                            created_at: Timestamp::now(),
+                            last_played_at: None,
+                            last_save: None,
+                        },
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e).at(&dir),
+            }
+        }
+        unreachable!("u32 を使い切るほどプロファイルは作れない")
+    }
+}
+
+/// 前後の空白を取り、空や長すぎる名前を弾く。
+pub fn validate_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(Error::EmptyProfileName);
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(Error::ProfileNameTooLong {
+            max: MAX_NAME_CHARS,
+        });
+    }
+    Ok(name.to_owned())
+}
+
+/// 名前からフォルダ名を作る。ASCII の英数字だけを残し、ほかは `-` にする。
+/// 英数字が残らない（日本語だけの名前など）ときは `profile`。
+fn slugify(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug: String = slug.trim_matches('-').chars().take(40).collect();
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        "profile".to_owned()
+    } else {
+        slug.to_owned()
+    }
+}
+
+fn is_valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, ProfileStore) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(tmp.path().join("profiles"));
+        (tmp, store)
+    }
+
+    #[test]
+    fn slugify_names() {
+        assert_eq!(slugify("Krastorio 2"), "krastorio-2");
+        assert_eq!(slugify("  Space Age + QoL!! "), "space-age-qol");
+        assert_eq!(slugify("バニラ"), "profile");
+        assert_eq!(slugify("Py 全部入り"), "py");
+        assert!(slugify(&"a".repeat(100)).len() <= 40);
+    }
+
+    #[test]
+    fn validate_names() {
+        assert_eq!(validate_name("  バニラ ").unwrap(), "バニラ");
+        assert!(matches!(validate_name("   "), Err(Error::EmptyProfileName)));
+        assert!(validate_name(&"あ".repeat(MAX_NAME_CHARS)).is_ok());
+        assert!(matches!(
+            validate_name(&"あ".repeat(MAX_NAME_CHARS + 1)),
+            Err(Error::ProfileNameTooLong { .. })
+        ));
+    }
+
+    #[test]
+    fn create_and_list() {
+        let (_tmp, store) = store();
+        assert!(store.list().unwrap().profiles.is_empty());
+
+        let b = store.create("Krastorio 2").unwrap();
+        let a = store.create("バニラ").unwrap();
+        assert_eq!(b.id, "krastorio-2");
+        assert_eq!(a.id, "profile");
+        assert!(a.mods_dir().is_dir());
+        assert!(a.saves_dir().is_dir());
+
+        let list = store.list().unwrap();
+        let names: Vec<_> = list.profiles.iter().map(Profile::name).collect();
+        assert_eq!(names, ["Krastorio 2", "バニラ"]);
+        assert!(list.broken.is_empty());
+        assert_eq!(store.get("krastorio-2").unwrap(), b);
+    }
+
+    #[test]
+    fn same_name_gets_unique_ids() {
+        let (_tmp, store) = store();
+        let ids: Vec<_> = (0..3)
+            .map(|_| store.create("Vanilla").unwrap().id)
+            .collect();
+        assert_eq!(ids, ["vanilla", "vanilla-2", "vanilla-3"]);
+    }
+
+    #[test]
+    fn duplicate_copies_contents_but_not_logs() {
+        let (_tmp, store) = store();
+        let mut source = store.create("Vanilla").unwrap();
+        fs::write(source.saves_dir().join("my-base.zip"), b"save").unwrap();
+        fs::write(source.dir.join("factorio-current.log"), b"log").unwrap();
+        source.meta.last_save = Some("my-base.zip".into());
+        source.save_meta().unwrap();
+
+        let copy = store.duplicate(&source, "Vanilla のコピー").unwrap();
+        assert_eq!(copy.id, "vanilla-2");
+        assert_eq!(copy.name(), "Vanilla のコピー");
+        assert_eq!(copy.meta.last_save.as_deref(), Some("my-base.zip"));
+        assert_eq!(
+            fs::read(copy.saves_dir().join("my-base.zip")).unwrap(),
+            b"save"
+        );
+        assert!(!copy.dir.join("factorio-current.log").exists());
+        // 元のプロファイルはそのまま
+        assert_eq!(store.get("vanilla").unwrap().name(), "Vanilla");
+    }
+
+    #[test]
+    fn rename_keeps_id() {
+        let (_tmp, store) = store();
+        let mut profile = store.create("Vanilla").unwrap();
+        store.rename(&mut profile, "Space Age").unwrap();
+        let loaded = store.get("vanilla").unwrap();
+        assert_eq!(loaded.name(), "Space Age");
+        assert!(store.rename(&mut profile, " ").is_err());
+    }
+
+    #[test]
+    fn delete_removes_folder() {
+        let (_tmp, store) = store();
+        let profile = store.create("Vanilla").unwrap();
+        fs::write(profile.saves_dir().join("a.zip"), b"save").unwrap();
+        store.delete(&profile).unwrap();
+        assert!(!profile.dir.exists());
+        assert!(store.list().unwrap().profiles.is_empty());
+    }
+
+    #[test]
+    fn delete_refuses_folders_outside_store() {
+        let (tmp, store) = store();
+        let outside = tmp.path().join("important");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join(META_FILE), "name = \"x\"").unwrap();
+        let fake = Profile {
+            id: "important".into(),
+            dir: outside.clone(),
+            meta: ProfileMeta {
+                name: "x".into(),
+                created_at: Timestamp::now(),
+                last_played_at: None,
+                last_save: None,
+            },
+        };
+        assert!(matches!(store.delete(&fake), Err(Error::NotAProfileDir(_))));
+        assert!(outside.exists());
+    }
+
+    #[test]
+    fn broken_meta_is_reported() {
+        let (_tmp, store) = store();
+        store.create("Vanilla").unwrap();
+        let broken = store.dir().join("broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join(META_FILE), "name = ").unwrap();
+        // profile.toml がないフォルダは数えない
+        fs::create_dir_all(store.dir().join("not-a-profile")).unwrap();
+
+        let list = store.list().unwrap();
+        assert_eq!(list.profiles.len(), 1);
+        assert_eq!(list.broken.len(), 1);
+    }
+
+    #[test]
+    fn get_rejects_path_like_ids() {
+        let (_tmp, store) = store();
+        store.create("Vanilla").unwrap();
+        assert!(store.get("../profiles/vanilla").is_err());
+        assert!(store.get("missing").is_err());
+    }
+}
