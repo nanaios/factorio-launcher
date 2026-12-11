@@ -1,0 +1,41 @@
+name: 不具合の報告
+description: 動かない・おかしな動きをする
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 何が起きたか
+      description: 期待した動きと実際の動きを書いてください
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      placeholder: |
+        1. プロファイル「〇〇」を選ぶ
+        2. 「プレイ」を押す
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: launcher-version
+    attributes:
+      label: ランチャーのバージョン
+      placeholder: v0.1.0
+  - type: input
+    id: factorio-version
+    attributes:
+      label: Factorio のバージョンと種類
+      placeholder: 2.1.25 / Steam 版
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      placeholder: Windows 11
+  - type: textarea
+    id: logs
+    attributes:
+      label: ログ・スクリーンショット
+      description: あれば貼ってください（ログイン情報やトークンが写っていないか確認してください）

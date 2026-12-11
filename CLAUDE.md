@@ -1,0 +1,37 @@
+# CLAUDE.md
+
+Factorio の Mod とセーブを「プロファイル」として管理し、直接起動するランチャー。Rust + egui (eframe)。
+設計とロードマップは `docs/DESIGN.md`。仕様を決めたり変えたりしたらそちらも更新する。
+
+## 構成
+
+- `crates/core` (`factorio-launcher-core`): UI 非依存のロジック。ファイル操作・Mod Portal 通信・起動はここ。テストもここに書く
+- `crates/app` (`factorio-launcher`): egui の GUI。Factorio 風テーマと画面
+
+## コマンド
+
+```sh
+cargo run -p factorio-launcher
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+初回ビルドは eframe の依存で数分かかる。
+
+## 方針
+
+- コメント・ドキュメント・コミットメッセージは日本語
+- core に egui を持ち込まない
+- Factorio 本体の画像・アイコン・音声をリポジトリに入れない（見た目は色と形で寄せる）
+- 本物の `%APPDATA%\Factorio` を書き換える処理は、必ず開発用データフォルダで先に試す
+
+## 開発時の注意
+
+- Claude デスクトップアプリから起動したプロセスは MSIX のファイル仮想化を受け、`%APPDATA%` への書き込みが
+  `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming` にリダイレクトされる（読み取りは本物が見える）。
+  ランチャーや Factorio を Claude から起動して書き込み結果を確かめると、実際とは違う場所を見ることになる。
+  実機での確認は `explorer.exe <exe>` で起動するか、利用者に起動してもらう
+- `main` への push と PR で CI（fmt / clippy / test / build、Windows）が走る
+- `v*` タグの push で `release.yml` が Windows 版の zip を GitHub Release に上げる。タグを打つ前に `Cargo.toml` の
+  `workspace.package.version` を上げる

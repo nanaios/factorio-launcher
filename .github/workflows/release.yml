@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows 版を作って公開
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust ツールチェーンを入れる（rust-toolchain.toml に従う）
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: タグと Cargo.toml のバージョンが一致するか確認
+        shell: pwsh
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $ver = ($meta.packages | Where-Object name -eq 'factorio-launcher').version
+          if ("v$ver" -ne $env:TAG) {
+            throw "タグ $env:TAG と Cargo.toml のバージョン v$ver が一致しません"
+          }
+
+      - name: ビルド
+        run: cargo build --release --locked -p factorio-launcher
+
+      - name: zip にまとめる
+        shell: pwsh
+        run: |
+          $dir = "factorio-launcher-$env:TAG-windows-x64"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/release/factorio-launcher.exe, README.md, LICENSE $dir
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+
+      - name: GitHub Release を作る
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:TAG "factorio-launcher-$env:TAG-windows-x64.zip" `
+            --title $env:TAG --generate-notes

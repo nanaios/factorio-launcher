@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# 開発中に作るローカルデータ
+/dev-data/
+
+# エディタ / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
