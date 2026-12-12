@@ -1166,6 +1166,7 @@ name = "factorio-launcher-core"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "flate2",
  "jiff",
  "serde",
  "serde_json",

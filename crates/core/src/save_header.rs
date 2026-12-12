@@ -1,7 +1,10 @@
 //! セーブのヘッダー（Factorio のバージョンと、使っている Mod の一覧）の読み取り。
 //!
-//! セーブの zip の `level-init.dat` の先頭に、圧縮されずに入っている。公開された仕様はなく、
-//! Factorio 2.0.15・2.0.69・2.1.25 のセーブの中身から形を調べた:
+//! セーブの zip の `level.dat0`（zlib で圧縮されている）の先頭に入っている。公開された仕様はなく、
+//! Factorio 2.0.43・2.0.77・2.1.25 のセーブの中身から形を調べた。
+//!
+//! `level-init.dat` にも同じ形のヘッダーが圧縮されずに入っているが、そちらは**マップを作ったときのもの**で、
+//! 新しい Factorio や違う Mod で保存し直しても変わらない。読み間違えないこと。
 //!
 //! ```text
 //! u16×4        保存した Factorio のバージョン（major, minor, patch, build）
@@ -25,7 +28,9 @@
 //! `opt` は 255 未満なら 1 バイト、それ以上なら 0xFF に続けて本来の幅で書く可変長の数。
 //! 文字列は opt u32 の長さと UTF-8 の中身。
 
-use std::path::Path;
+use std::{io::Read as _, path::Path};
+
+use flate2::read::ZlibDecoder;
 
 use crate::{Error, Result, Version, saves};
 
@@ -45,8 +50,14 @@ impl SaveHeader {
             message: message.to_owned(),
         };
         // ヘッダーは先頭にあり、Mod が多くても数十 KB に収まる
-        let bytes = saves::read_entry(save, "level-init.dat", Some(1024 * 1024))?
-            .ok_or_else(|| error("セーブの中に level-init.dat がありません"))?;
+        const LIMIT: u64 = 256 * 1024;
+        let compressed = saves::read_entry(save, "level.dat0", Some(LIMIT))?
+            .ok_or_else(|| error("セーブの中に level.dat0 がありません"))?;
+        let mut bytes = Vec::new();
+        // 途中までしか読んでいないので、終わりで必ずエラーになる。展開できたところまでを使う
+        let _ = ZlibDecoder::new(compressed.as_slice())
+            .take(LIMIT)
+            .read_to_end(&mut bytes);
         Self::parse(&bytes).ok_or_else(|| error("ヘッダーの形が想定と違います"))
     }
 
@@ -157,7 +168,14 @@ impl<'a> Reader<'a> {
 pub(crate) mod tests {
     use super::*;
 
-    /// Factorio が書くのと同じ形のヘッダーを作る。
+    /// `level.dat0` と同じように圧縮する。
+    pub fn compress(bytes: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut encoder, bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// Factorio が書くのと同じ形のヘッダーを作る（保存したバージョンは 2.1.25）。
     pub fn header_bytes(extra: bool, mods: &[(&str, [u8; 3])]) -> Vec<u8> {
         let mut b = vec![2, 0, 1, 0, 25, 0, 10, 0, 0];
         let string = |b: &mut Vec<u8>, s: &str| {

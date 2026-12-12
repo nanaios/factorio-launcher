@@ -140,7 +140,10 @@ pub fn delete(save: &SaveFile) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ProfileStore, SaveHeader, Version, save_header::tests::header_bytes};
+    use crate::{
+        ProfileStore, SaveHeader, Version,
+        save_header::tests::{compress, header_bytes},
+    };
     use std::io::Write as _;
     use zip::write::SimpleFileOptions;
 
@@ -159,21 +162,35 @@ mod tests {
     fn reads_preview_and_header() {
         let tmp = tempfile::tempdir().unwrap();
         let save = tmp.path().join("a.zip");
-        let header = header_bytes(true, &[("base", [2, 1, 25]), ("flib", [0, 17, 2])]);
+        // level-init.dat はマップを作ったときのままなので、こちらを読んではいけない
+        let mut old_header = header_bytes(true, &[("base", [2, 0, 69]), ("flib", [0, 16, 3])]);
+        old_header[..6].copy_from_slice(&[2, 0, 0, 0, 69, 0]);
+        // 読む上限より大きいセーブ（圧縮しても縮まない中身）でも、先頭だけで読める
+        let mut header = header_bytes(true, &[("base", [2, 1, 25]), ("flib", [0, 17, 2])]);
+        let mut x = 1_u32;
+        header.extend(
+            std::iter::repeat_with(|| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 24) as u8
+            })
+            .take(600 * 1024),
+        );
         write_save(
             &save,
             &[
                 ("locale/preview.jpg", b"wrong"),
                 ("preview.jpg", b"jpeg"),
-                ("level-init.dat", &header),
+                ("level-init.dat", &old_header),
+                ("level.dat0", &compress(&header)),
             ],
         );
         assert_eq!(preview(&save).unwrap().as_deref(), Some(&b"jpeg"[..]));
         let header = SaveHeader::read(&save).unwrap();
         assert_eq!(header.version, Version::new(2, 1, 25));
         assert_eq!(header.mod_count(), 1);
+        assert_eq!(header.mods[1], ("flib".into(), Version::new(0, 17, 2)));
 
-        write_save(&save, &[("info.json", b"null")]);
+        write_save(&save, &[("level-init.dat", &old_header)]);
         assert_eq!(preview(&save).unwrap(), None);
         assert!(SaveHeader::read(&save).is_err());
         fs::write(&save, b"not a zip").unwrap();
