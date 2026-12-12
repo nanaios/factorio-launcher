@@ -1,111 +1,106 @@
-//! Factorio 風の部品（面取りのパネル・ボタン・タブ・タイトルバー・リスト項目・ダイアログ）。
+//! Factorio 2.x 風の部品（ウィンドウの地・くぼんだパネル・ボタン・タブ・リスト項目・入力欄・ダイアログ）。
 //!
-//! egui の標準部品の見た目では寄せきれないものは、`Painter` で自前で描く。
+//! 質感は `skin.rs` の面で描く。egui の標準部品の見た目は使わない。
 
-use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Frame, Galley, Id, InnerResponse, Layout, Margin,
-    Painter, Rect, Response, RichText, Role, Sense, Shape, TextStyle, TextWrapMode, Ui, Vec2,
-    Widget, WidgetInfo, WidgetText, emath::GuiRounding as _, pos2, vec2,
-};
 use std::sync::Arc;
 
-use crate::theme::{bold_family, color};
+use eframe::egui::{
+    self, Align, Align2, Color32, FontId, Frame, Galley, Id, InnerResponse, Layout, Margin, Pos2,
+    Rect, Response, RichText, Role, Sense, Shape, TextEdit, TextStyle, TextWrapMode, Ui, Vec2,
+    ViewportCommand, Widget, WidgetInfo, WidgetText, emath::GuiRounding as _, layers::ShapeIdx,
+    pos2, vec2,
+};
 
-/// 1 物理ピクセルぶんの太さ（論理ポイント単位）。拡大率が 125% などでも線がにじまないようにする。
-fn pixel(painter: &Painter) -> f32 {
-    let ppp = painter.pixels_per_point();
-    ppp.round().max(1.0) / ppp
-}
-
-/// 色を白に寄せる。
-fn lighten(c: Color32, t: f32) -> Color32 {
-    c.lerp_to_gamma(Color32::WHITE, t)
-}
-
-/// 色を黒に寄せる。
-fn darken(c: Color32, t: f32) -> Color32 {
-    c.lerp_to_gamma(Color32::BLACK, t)
-}
-
-/// 面取りの線。左上を `light`、右下を `dark` で描く。
-fn bevel_shapes(rect: Rect, light: Color32, dark: Color32, px: f32) -> [Shape; 4] {
-    let Rect { min, max } = rect;
-    [
-        Shape::rect_filled(Rect::from_min_max(min, pos2(max.x, min.y + px)), 0.0, light),
-        Shape::rect_filled(Rect::from_min_max(min, pos2(min.x + px, max.y)), 0.0, light),
-        Shape::rect_filled(Rect::from_min_max(pos2(min.x, max.y - px), max), 0.0, dark),
-        Shape::rect_filled(Rect::from_min_max(pos2(max.x - px, min.y), max), 0.0, dark),
-    ]
-}
-
-fn paint_bevel(painter: &Painter, rect: Rect, light: Color32, dark: Color32) {
-    let px = pixel(painter);
-    painter.extend(bevel_shapes(rect, light, dark, px));
-}
+use crate::skin::{self, Backdrop, ButtonSkin, Face};
+use crate::theme::{self, bold_family, color};
 
 // ---------------------------------------------------------------------------
-// パネル
+// ウィンドウとパネル
 
-/// パネルの種類。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PanelKind {
-    /// 外側のウィンドウ。出っ張った面取り
-    Outer,
-    /// 一段くぼんだ暗いパネル（リストの背景など）
-    Deep,
-    /// 浅くくぼんだパネル
-    Shallow,
+/// ウィンドウ全体の地。ほかの部品より先に描く。
+pub fn paint_window(ui: &Ui, rect: Rect) {
+    ui.painter().add(skin::face(rect, &skin::FRAME));
 }
 
-impl PanelKind {
-    fn fill(self) -> Color32 {
-        match self {
-            PanelKind::Outer => color::FRAME,
-            PanelKind::Deep => color::DEEP,
-            PanelKind::Shallow => color::SHALLOW,
-        }
-    }
-
-    fn edges(self) -> (Color32, Color32) {
-        match self {
-            PanelKind::Outer => (color::FRAME_LIGHT, color::FRAME_DARK),
-            PanelKind::Deep | PanelKind::Shallow => (color::INSET_SHADOW, color::INSET_LIGHT),
-        }
-    }
-
-    fn margin(self) -> Margin {
-        match self {
-            PanelKind::Outer => Margin::same(12),
-            PanelKind::Deep => Margin::same(4),
-            PanelKind::Shallow => Margin::same(12),
-        }
-    }
+/// 何も描かない `Frame`（パネルの余白だけ指定する）。地は [`paint_window`] で描いておく。
+pub fn plain_frame(margin: impl Into<Margin>) -> Frame {
+    Frame::NONE.inner_margin(margin)
 }
 
-/// 面取りのあるパネルの中に部品を並べる。
-pub fn panel<R>(ui: &mut Ui, kind: PanelKind, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
-    // 背景は中身より先に描く必要があるので、先に場所だけ取っておく
+/// くぼんだ暗いパネル（リスト・タブの背景）。
+///
+/// くぼみの縁は中身の外側 4 ポイントに描くので、周りにそれだけの余白を取っておく。
+pub fn deep_panel<R>(
+    ui: &mut Ui,
+    backdrop: Backdrop,
+    margin: impl Into<Margin>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    inset_panel(ui, color::DEEP, backdrop, margin.into(), add)
+}
+
+/// 浅くくぼんだパネル（ダイアログの本文）。
+pub fn shallow_panel<R>(
+    ui: &mut Ui,
+    margin: impl Into<Margin>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    inset_panel(ui, color::SHALLOW, Backdrop::Frame, margin.into(), add)
+}
+
+fn inset_panel<R>(
+    ui: &mut Ui,
+    fill: Color32,
+    backdrop: Backdrop,
+    margin: Margin,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    // 地は中身より先に描く必要があるので、先に場所だけ取っておく
     let background = ui.painter().add(Shape::Noop);
-    let inner = Frame::NONE.inner_margin(kind.margin()).show(ui, add);
-    let rect = inner.response.rect;
-    let (light, dark) = kind.edges();
-    let px = pixel(ui.painter());
-    let mut shapes = vec![Shape::rect_filled(rect, 0.0, kind.fill())];
-    shapes.extend(bevel_shapes(rect, light, dark, px));
-    ui.painter().set(background, Shape::Vec(shapes));
+    let inner = Frame::NONE.inner_margin(margin).show(ui, add);
+    let rect = inner.response.rect.round_to_pixels(ui.pixels_per_point());
+    ui.painter()
+        .set(background, skin::inset(rect, fill, backdrop));
+    // 内側の縁の影は中身の上に重ねる（端まで並んだリストの項目もくぼみの中に見える）
+    ui.painter().add(skin::inset_shadow(rect));
     inner
 }
 
-/// パネルに使う、何も描かない `Frame`（外側の余白だけ指定する）。
-pub fn plain_frame(margin: impl Into<Margin>) -> Frame {
-    Frame::NONE.fill(color::FRAME).inner_margin(margin)
+/// ダイアログの外枠（出っ張った面と影）。
+fn frame_panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    let background = ui.painter().add(Shape::Noop);
+    let margin = Margin {
+        left: 8,
+        right: 8,
+        top: 6,
+        bottom: 8,
+    };
+    let inner = Frame::NONE.inner_margin(margin).show(ui, add);
+    let rect = inner.response.rect.round_to_pixels(ui.pixels_per_point());
+    ui.painter().set(
+        background,
+        Shape::Vec(vec![
+            skin::glow(rect, skin::FRAME_SHADOW, skin::GLOW_WIDTH),
+            skin::face(rect, &skin::FRAME),
+        ]),
+    );
+    inner
 }
 
 // ---------------------------------------------------------------------------
 // 文字
 
-/// クリーム色の太字の見出し。
+/// クリーム色の太字の小見出し（Factorio の heading-2）。
 pub fn heading(ui: &mut Ui, text: impl Into<String>) -> Response {
+    ui.label(
+        RichText::new(text)
+            .text_style(theme::heading2_style())
+            .color(color::HEADING),
+    )
+}
+
+/// クリーム色の太字の大見出し（Factorio の heading-1。ウィンドウの題名など）。
+pub fn title(ui: &mut Ui, text: impl Into<String>) -> Response {
     ui.label(
         RichText::new(text)
             .text_style(TextStyle::Heading)
@@ -121,39 +116,23 @@ pub fn weak(text: impl Into<String>) -> RichText {
 // ---------------------------------------------------------------------------
 // ボタン
 
-/// ボタンの色の種類。
+/// ボタンの形。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ButtonKind {
-    /// 灰色の通常のボタン
-    Normal,
-    /// 緑の決定ボタン（プレイ・作成）
-    Confirm,
-    /// 赤の戻る・削除ボタン
-    Danger,
+enum ButtonShape {
+    /// 長方形
+    Rect,
+    /// 左がとがった矢印（ダイアログの戻る・キャンセル）
+    Back,
+    /// 右がとがった矢印（ダイアログの決定・プレイ）
+    Forward,
 }
 
-impl ButtonKind {
-    fn face(self, hovered: bool, pressed: bool) -> Color32 {
-        use color::*;
-        match (self, pressed, hovered) {
-            (ButtonKind::Normal, true, _) => PRESSED,
-            (ButtonKind::Normal, false, true) => HOVER,
-            (ButtonKind::Normal, false, false) => BUTTON,
-            (ButtonKind::Confirm, true, _) => GREEN_PRESSED,
-            (ButtonKind::Confirm, false, true) => GREEN_HOVER,
-            (ButtonKind::Confirm, false, false) => GREEN,
-            (ButtonKind::Danger, true, _) => RED_PRESSED,
-            (ButtonKind::Danger, false, true) => RED_HOVER,
-            (ButtonKind::Danger, false, false) => RED,
-        }
-    }
-}
-
-/// Factorio 風のボタン。明るい地に黒い太字。押すと面取りが反転して文字が沈む。
+/// Factorio 風のボタン。灰色の地に黒い文字で、ホバーでオレンジに光り、押すと沈む。
 #[must_use = "ui.add(...) で配置する"]
 pub struct FButton {
     text: WidgetText,
-    kind: ButtonKind,
+    skin: &'static ButtonSkin,
+    shape: ButtonShape,
     min_size: Vec2,
     text_style: TextStyle,
 }
@@ -162,8 +141,9 @@ impl FButton {
     pub fn new(text: impl Into<WidgetText>) -> Self {
         Self {
             text: text.into(),
-            kind: ButtonKind::Normal,
-            min_size: Vec2::ZERO,
+            skin: &skin::GRAY_BUTTON,
+            shape: ButtonShape::Rect,
+            min_size: vec2(80.0, 28.0),
             text_style: TextStyle::Button,
         }
     }
@@ -171,7 +151,7 @@ impl FButton {
     /// 緑の決定ボタン。
     pub fn confirm(text: impl Into<WidgetText>) -> Self {
         Self {
-            kind: ButtonKind::Confirm,
+            skin: &skin::GREEN_BUTTON,
             ..Self::new(text)
         }
     }
@@ -179,8 +159,31 @@ impl FButton {
     /// 赤の戻る・削除ボタン。
     pub fn danger(text: impl Into<WidgetText>) -> Self {
         Self {
-            kind: ButtonKind::Danger,
+            skin: &skin::RED_BUTTON,
             ..Self::new(text)
+        }
+    }
+
+    /// ダイアログの左下に置く、左向きの矢印の大きなボタンにする。
+    pub fn back(self) -> Self {
+        self.dialog_shape(ButtonShape::Back)
+    }
+
+    /// ダイアログの右下に置く、右向きの矢印の大きなボタンにする。
+    pub fn forward(self) -> Self {
+        self.dialog_shape(ButtonShape::Forward)
+    }
+
+    fn dialog_shape(self, shape: ButtonShape) -> Self {
+        Self {
+            shape,
+            min_size: self.min_size.max(vec2(112.0, 32.0)),
+            text_style: if self.text_style == TextStyle::Button {
+                theme::dialog_button_style()
+            } else {
+                self.text_style
+            },
+            ..self
         }
     }
 
@@ -191,87 +194,219 @@ impl FButton {
 
     /// 文字を大きくする（プレイボタン用）。
     pub fn large(mut self) -> Self {
-        self.text_style = egui::TextStyle::Name("title".into());
+        self.text_style = theme::large_button_style();
         self
     }
 }
 
 impl Widget for FButton {
     fn ui(self, ui: &mut Ui) -> Response {
-        let padding = ui.spacing().button_padding + vec2(4.0, 1.0);
+        let is_dialog = self.shape != ButtonShape::Rect;
         let galley = self.text.into_galley(
             ui,
             Some(TextWrapMode::Extend),
             f32::INFINITY,
             self.text_style,
         );
-        let desired = (galley.size() + 2.0 * padding)
-            .max(self.min_size)
-            .max(vec2(0.0, ui.spacing().interact_size.y));
-        let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+        let height = self.min_size.y.max(ui.spacing().interact_size.y);
+        // 矢印の先の幅。Factorio では高さ 32 に対して 6
+        let tip = if is_dialog { height * 6.0 / 32.0 } else { 0.0 };
+        let padding = ui.spacing().button_padding.x;
+        let width = (galley.size().x + 2.0 * padding + tip).max(self.min_size.x);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), galley.text()));
 
         if ui.is_rect_visible(rect) {
+            let ppp = ui.pixels_per_point();
+            let rect = rect.round_to_pixels(ppp);
             let enabled = ui.is_enabled();
             let pressed = enabled && response.is_pointer_button_down_on();
-            // キーボード（Tab キー）でフォーカスしたときもホバーと同じ色にして、場所が分かるようにする
+            // キーボード（Tab キー）でフォーカスしたときもホバーと同じ見た目にして、場所が分かるようにする
             let hovered = enabled && (response.hovered() || response.has_focus());
-            let face = if enabled {
-                self.kind.face(hovered, pressed)
+            let face = if !enabled {
+                &self.skin.disabled
+            } else if pressed {
+                &self.skin.pressed
+            } else if hovered {
+                &self.skin.hovered
             } else {
-                color::BUTTON_DISABLED
+                &self.skin.normal
             };
-            paint_button_face(ui.painter(), rect, face, pressed);
-            let text_color = if enabled {
-                color::TEXT_ON_LIGHT
+
+            let points = button_points(rect, self.shape, tip);
+            let mut shapes = Vec::with_capacity(3);
+            if self.shape == ButtonShape::Rect {
+                shapes.push(skin::glow(rect, skin::DIRT, skin::GLOW_WIDTH));
+                if hovered && !pressed {
+                    shapes.push(skin::glow(rect, self.skin.glow, skin::GLOW_WIDTH));
+                }
             } else {
-                color::TEXT_DISABLED
+                shapes.push(skin::glow_polygon(&points, skin::DIRT, skin::GLOW_WIDTH));
+                if hovered && !pressed {
+                    shapes.push(skin::glow_polygon(
+                        &points,
+                        self.skin.glow,
+                        skin::GLOW_WIDTH,
+                    ));
+                }
+            }
+            shapes.push(skin::face_polygon(&points, face));
+            ui.painter().extend(shapes);
+
+            let text_color = match (enabled, is_dialog) {
+                (true, true) => color::DIALOG_BUTTON_TEXT,
+                (true, false) => color::TEXT_ON_LIGHT,
+                (false, true) => color::DIALOG_BUTTON_TEXT_DISABLED,
+                (false, false) => color::BUTTON_TEXT_DISABLED,
             };
-            let mut pos = rect.center() - galley.size() / 2.0;
+            // 文字は矢印の先を除いた部分の中央に置く。押すと 1 ポイント沈む
+            let body_center = match self.shape {
+                ButtonShape::Rect => rect.center(),
+                ButtonShape::Back => rect.center() + vec2(tip / 2.0, 0.0),
+                ButtonShape::Forward => rect.center() - vec2(tip / 2.0, 0.0),
+            };
+            let mut pos = body_center - galley.size() / 2.0;
             if pressed {
                 pos.y += 1.0;
             }
-            ui.painter().galley(
-                pos.round_to_pixels(ui.pixels_per_point()),
-                galley,
-                text_color,
-            );
+            ui.painter()
+                .galley(pos.round_to_pixels(ppp), galley, text_color);
         }
         response
     }
 }
 
-/// ボタンの地。暗い外枠 + 面取り。
-fn paint_button_face(painter: &Painter, rect: Rect, face: Color32, pressed: bool) {
-    let px = pixel(painter);
-    painter.rect_filled(rect, 0.0, color::INSET_SHADOW);
-    let inner = rect.shrink(px);
-    painter.rect_filled(inner, 0.0, face);
-    let (light, dark) = (lighten(face, 0.35), darken(face, 0.35));
-    if pressed {
-        paint_bevel(painter, inner, dark, light);
-    } else {
-        paint_bevel(painter, inner, light, dark);
+/// ボタンの輪郭（時計回り）。
+fn button_points(rect: Rect, shape: ButtonShape, tip: f32) -> Vec<Pos2> {
+    let Rect { min, max } = rect;
+    let middle = rect.center().y;
+    match shape {
+        ButtonShape::Rect => skin::rect_points(rect).to_vec(),
+        ButtonShape::Back => vec![
+            pos2(min.x + tip, min.y),
+            pos2(max.x, min.y),
+            pos2(max.x, max.y),
+            pos2(min.x + tip, max.y),
+            pos2(min.x, middle),
+        ],
+        ButtonShape::Forward => vec![
+            pos2(min.x, min.y),
+            pos2(max.x - tip, min.y),
+            pos2(max.x, middle),
+            pos2(max.x - tip, max.y),
+            pos2(min.x, max.y),
+        ],
     }
+}
+
+// ---------------------------------------------------------------------------
+// つまみ（縦縞）
+
+/// Factorio のタイトルバーやダイアログのボタンの間にある、つまんで動かせる場所の縦縞。
+/// `moves_window` が真なら、ドラッグでウィンドウを動かせる。
+pub fn drag_filler(ui: &mut Ui, size: Vec2, moves_window: bool) {
+    let sense = if moves_window {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if moves_window && response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    let ppp = ui.pixels_per_point();
+    ui.painter()
+        .add(skin::drag_filler(rect.round_to_pixels(ppp), ppp));
+}
+
+// ---------------------------------------------------------------------------
+// タイトルバー
+
+/// 題名 + つまみの縦縞 + 右端の部品。`moves_window` が真なら、縦縞でウィンドウを動かせる。
+pub fn title_bar(ui: &mut Ui, text: &str, moves_window: bool, add_right: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        title(ui, text);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            add_right(ui);
+            let width = ui.available_width();
+            if width > 8.0 {
+                drag_filler(ui, vec2(width, 24.0), moves_window);
+            }
+        });
+    });
 }
 
 // ---------------------------------------------------------------------------
 // タブ
 
-/// タブを横に並べる。押されたら `current` を書き換えて `true` を返す。
-pub fn tab_bar<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, tabs: &[(T, &str)]) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for &(tab, label) in tabs {
-            let selected = *current == tab;
-            if tab_button(ui, label, selected).clicked() && !selected {
-                *current = tab;
-                changed = true;
-            }
+/// タブ付きの面。[`deep_panel`]（余白なし）の中で使い、タブはくぼみの上に並べ、
+/// 選んだタブが下の面とつながる。
+///
+/// 下の面の地はタブより先に描く必要があるので、[`TabbedPane::begin`] で場所を取り、
+/// [`TabbedPane::tabs`] でタブを並べ、[`TabbedPane::content`] で中身を描く。
+pub struct TabbedPane {
+    background: ShapeIdx,
+    tabs_bottom: f32,
+    /// 呼び出し元の部品の間隔（タブと面の間は詰めるので、中身を描くときに戻す）
+    item_spacing: Vec2,
+}
+
+/// 選んだタブが下の面に食い込む長さ（面の上の明るい縁を隠してつなげる）。
+const TAB_MERGE: f32 = 4.0;
+/// 選んでいないタブの上端を、選んだタブより下げる長さ。
+const TAB_LOWER: f32 = 4.0;
+
+impl TabbedPane {
+    pub fn begin(ui: &mut Ui) -> Self {
+        let item_spacing = ui.spacing().item_spacing;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        Self {
+            background: ui.painter().add(Shape::Noop),
+            tabs_bottom: ui.cursor().top(),
+            item_spacing,
         }
-    });
-    changed
+    }
+
+    /// タブを横に並べる。押されたら `current` を書き換えて `true` を返す。
+    pub fn tabs<T: PartialEq + Copy>(
+        &mut self,
+        ui: &mut Ui,
+        current: &mut T,
+        tabs: &[(T, &str)],
+    ) -> bool {
+        let mut changed = false;
+        let row = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(12.0);
+            for &(tab, label) in tabs {
+                let selected = *current == tab;
+                if tab_button(ui, label, selected).clicked() && !selected {
+                    *current = tab;
+                    changed = true;
+                }
+            }
+        });
+        self.tabs_bottom = row.response.rect.bottom();
+        changed
+    }
+
+    /// タブの下の面に中身を描く。面はくぼみの残りの高さいっぱいに広げる。
+    pub fn content<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let inner = Frame::NONE.inner_margin(12).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = self.item_spacing;
+            ui.set_min_size(ui.available_size());
+            add(ui)
+        });
+        ui.spacing_mut().item_spacing = self.item_spacing;
+        let rect = Rect::from_min_max(
+            pos2(ui.max_rect().left(), self.tabs_bottom),
+            pos2(ui.max_rect().right(), inner.response.rect.bottom()),
+        )
+        .round_to_pixels(ui.pixels_per_point());
+        ui.painter().set(self.background, skin::tab_pane(rect));
+        inner.inner
+    }
 }
 
 fn tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
@@ -279,71 +414,87 @@ fn tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
         ui,
         Some(TextWrapMode::Extend),
         f32::INFINITY,
-        TextStyle::Button,
+        theme::heading2_style(),
     );
-    let size = vec2((galley.size().x + 32.0).max(96.0), 30.0);
+    let size = vec2((galley.size().x + 24.0).max(84.0), 32.0 + TAB_LOWER);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
 
     if ui.is_rect_visible(rect) {
+        let ppp = ui.pixels_per_point();
+        let rect = rect.round_to_pixels(ppp);
+        let pressed = response.is_pointer_button_down_on() && !selected;
         let hovered = (response.hovered() || response.has_focus()) && !selected;
         let (face, text_color) = if selected {
-            (lighten(color::BUTTON, 0.25), color::TEXT_ON_LIGHT)
+            (&skin::TAB_SELECTED, color::HEADING)
+        } else if pressed {
+            (&skin::TAB_PRESSED, color::TEXT_ON_LIGHT)
         } else if hovered {
-            (color::HOVER, color::TEXT_ON_LIGHT)
+            (&skin::TAB_HOVERED, color::TEXT_ON_LIGHT)
         } else {
-            (darken(color::FRAME, 0.15), color::TEXT)
+            (&skin::TAB, color::TEXT_ON_LIGHT)
         };
-        paint_button_face(ui.painter(), rect, face, false);
-        let pos = rect.center() - galley.size() / 2.0;
-        ui.painter().galley(
-            pos.round_to_pixels(ui.pixels_per_point()),
-            galley,
-            text_color,
+        let face_rect = if selected {
+            Rect::from_min_max(rect.min, rect.max + vec2(0.0, TAB_MERGE))
+        } else {
+            Rect::from_min_max(rect.min + vec2(0.0, TAB_LOWER), rect.max)
+        };
+        // タブの影と光は上と左右だけに出す（下は面とつながっている）
+        let above = Rect::from_min_max(
+            pos2(
+                rect.left() - skin::GLOW_WIDTH,
+                rect.top() - skin::GLOW_WIDTH,
+            ),
+            pos2(rect.right() + skin::GLOW_WIDTH, rect.bottom()),
         );
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(above));
+        painter.add(skin::glow(face_rect, skin::FRAME_SHADOW, skin::GLOW_WIDTH));
+        if hovered && !pressed {
+            painter.add(skin::glow(
+                face_rect,
+                skin::GRAY_BUTTON.glow,
+                skin::GLOW_WIDTH,
+            ));
+        }
+        ui.painter().add(skin::face(face_rect, face));
+        let text_rect = Rect::from_min_max(face_rect.min, pos2(rect.right(), rect.bottom()));
+        let mut pos = text_rect.center() - galley.size() / 2.0;
+        if pressed {
+            pos.y += 1.0;
+        }
+        ui.painter()
+            .galley(pos.round_to_pixels(ppp), galley, text_color);
     }
     response
 }
 
 // ---------------------------------------------------------------------------
-// タイトルバー
+// 入力欄
 
-/// 見出し + ドラッグハンドル風の縞模様 + 右端の部品。
-pub fn title_bar(ui: &mut Ui, title: &str, add_right: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        heading(ui, title);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            add_right(ui);
-            let width = ui.available_width();
-            if width > 8.0 {
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
-                paint_drag_handle(ui.painter(), rect);
-            }
-        });
-    });
-}
-
-/// Factorio のタイトルバーにある、つまむ場所を表す溝の模様。
-fn paint_drag_handle(painter: &Painter, rect: Rect) {
-    let px = pixel(painter);
-    let rect = rect.round_to_pixels(painter.pixels_per_point());
-    painter.rect_filled(rect, 0.0, darken(color::FRAME, 0.12));
-    paint_bevel(painter, rect, color::INSET_SHADOW, color::FRAME_LIGHT);
-    let mut y = rect.top() + 4.0;
-    while y + 2.0 * px < rect.bottom() - 3.0 {
-        let x = rect.x_range().shrink(4.0);
-        painter.rect_filled(
-            Rect::from_x_y_ranges(x, y..=y + px),
-            0.0,
-            color::INSET_SHADOW,
-        );
-        painter.rect_filled(
-            Rect::from_x_y_ranges(x, y + px..=y + 2.0 * px),
-            0.0,
-            lighten(color::FRAME, 0.12),
-        );
-        y += 4.0;
-    }
+/// Factorio の入力欄。灰色の地で、入力中は明るいクリーム色になる。
+pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    let background = ui.painter().add(Shape::Noop);
+    let response = ui.add(
+        TextEdit::singleline(text)
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(6, 4)))
+            .text_color(color::TEXT_ON_LIGHT)
+            .hint_text(RichText::new(hint).color(color::HINT_ON_LIGHT))
+            .desired_width(width),
+    );
+    let rect = response.rect.round_to_pixels(ui.pixels_per_point());
+    let face = if response.has_focus() {
+        &skin::TEXTBOX_ACTIVE
+    } else {
+        &skin::TEXTBOX
+    };
+    ui.painter().set(
+        background,
+        Shape::Vec(vec![
+            skin::glow(rect, skin::DIRT, skin::GLOW_WIDTH),
+            skin::face(rect, face),
+        ]),
+    );
+    response
 }
 
 // ---------------------------------------------------------------------------
@@ -360,8 +511,10 @@ pub fn icon_color(id: &str) -> Color32 {
 
 /// 名前の頭文字を色付きの四角に描いたアイコン。
 pub fn paint_profile_icon(ui: &Ui, rect: Rect, name: &str, fill: Color32) {
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
     let painter = ui.painter();
-    paint_button_face(painter, rect, fill, false);
+    painter.add(skin::glow(rect, skin::DIRT, skin::GLOW_WIDTH));
+    painter.add(skin::tinted_face_shape(rect, fill));
     let letter: String = name
         .trim()
         .chars()
@@ -380,7 +533,7 @@ pub fn paint_profile_icon(ui: &Ui, rect: Rect, name: &str, fill: Color32) {
     painter.text(center, Align2::CENTER_CENTER, &letter, font, color::TEXT);
 }
 
-/// プロファイル一覧の 1 行。
+/// プロファイル一覧の 1 行（Factorio のリストの項目）。
 #[must_use = "ui.add(...) で配置する"]
 pub struct ProfileItem<'a> {
     pub id: &'a str,
@@ -401,29 +554,31 @@ impl Widget for ProfileItem<'_> {
             return response;
         }
 
+        let rect = rect.round_to_pixels(ui.pixels_per_point());
         let hovered = response.hovered() || response.has_focus();
-        let painter = ui.painter();
-        if self.selected {
-            painter.rect_filled(rect, 0.0, color::HOVER);
-        } else if hovered {
-            painter.rect_filled(rect, 0.0, lighten(color::DEEP, 0.12));
-        }
+        let face: &Face = match (self.selected, hovered) {
+            (true, true) => &skin::LIST_ITEM_SELECTED_HOVERED,
+            (true, false) => &skin::LIST_ITEM_SELECTED,
+            (false, true) => &skin::LIST_ITEM_HOVERED,
+            (false, false) => &skin::LIST_ITEM,
+        };
+        ui.painter().add(skin::face(rect, face));
 
-        let icon = Rect::from_min_size(rect.min + vec2(8.0, 8.0), Vec2::splat(height - 16.0));
+        let icon = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(height - 20.0));
         paint_profile_icon(ui, icon, self.name, icon_color(self.id));
 
-        let (title_color, detail_color) = if self.selected {
-            (color::TEXT_ON_LIGHT, darken(color::HOVER, 0.6))
+        let (title_color, detail_color) = if self.selected || hovered {
+            (color::TEXT_ON_LIGHT, color::TEXT_ON_ORANGE_WEAK)
         } else {
             (color::TEXT, color::TEXT_WEAK)
         };
         let text_left = icon.right() + 10.0;
         let text_width = (rect.right() - text_left - 6.0).max(10.0);
-        let title = one_line(ui, self.name, TextStyle::Button, text_width);
+        let title = one_line(ui, self.name, theme::heading2_style(), text_width);
         let detail = one_line(ui, &self.detail, TextStyle::Small, text_width);
         let painter = ui.painter();
-        painter.galley(pos2(text_left, rect.top() + 8.0), title, title_color);
-        painter.galley(pos2(text_left, rect.top() + 29.0), detail, detail_color);
+        painter.galley(pos2(text_left, rect.top() + 7.0), title, title_color);
+        painter.galley(pos2(text_left, rect.top() + 28.0), detail, detail_color);
         response
     }
 }
@@ -438,6 +593,7 @@ fn one_line(ui: &Ui, text: &str, style: TextStyle, width: f32) -> Arc<Galley> {
 
 /// 画面の中央に出す、背景を暗くするダイアログ。
 ///
+/// 中身は [`dialog_body`] と [`dialog_buttons`] で組む。
 /// 戻り値の 2 つ目は、Esc や外側のクリックで閉じるよう求められたかどうか。
 pub fn dialog<R>(
     ctx: &egui::Context,
@@ -448,12 +604,12 @@ pub fn dialog<R>(
 ) -> (R, bool) {
     let response = egui::Modal::new(Id::unique(("dialog", id)))
         .frame(Frame::NONE)
-        .backdrop_color(Color32::from_black_alpha(150))
+        .backdrop_color(Color32::from_black_alpha(120))
         .show(ctx, |ui| {
-            panel(ui, PanelKind::Outer, |ui| {
+            frame_panel(ui, |ui| {
                 ui.set_width(width);
-                title_bar(ui, title, |_| {});
-                ui.add_space(8.0);
+                title_bar(ui, title, false, |_| {});
+                ui.add_space(6.0);
                 add(ui)
             })
             .inner
@@ -462,18 +618,33 @@ pub fn dialog<R>(
     (response.inner, close)
 }
 
-/// ダイアログの下のボタンの行。Factorio と同じく、戻るボタンを左、決定ボタンを右に置く。
-/// 戻り値は（左のボタンが押されたか, 右のボタンが押されたか）。
-pub fn dialog_buttons(ui: &mut Ui, left: FButton, right: FButton) -> (bool, bool) {
-    ui.add_space(10.0);
-    egui::Sides::new().show(
-        ui,
-        |ui| ui.add(left).clicked(),
-        |ui| ui.add(right).clicked(),
-    )
+/// ダイアログの本文。浅くくぼんだパネルの中に並べる。
+pub fn dialog_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    shallow_panel(ui, 12, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    })
+    .inner
 }
 
-/// ウィンドウ全体の外周に、出っ張ったパネルの面取りを描く。
-pub fn paint_outer_bevel(ui: &Ui, rect: Rect) {
-    paint_bevel(ui.painter(), rect, color::FRAME_LIGHT, color::FRAME_DARK);
+/// ダイアログの下のボタンの行。Factorio と同じく、戻るボタンを左、決定ボタンを右に置き、
+/// 間をつまみの縦縞で埋める。戻り値は（左のボタンが押されたか, 右のボタンが押されたか）。
+pub fn dialog_buttons(ui: &mut Ui, left: Option<FButton>, right: FButton) -> (bool, bool) {
+    ui.add_space(8.0);
+    let mut clicked = (false, false);
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            clicked.1 = ui.add(right.forward()).clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if let Some(left) = left {
+                    clicked.0 = ui.add(left.back()).clicked();
+                }
+                let width = ui.available_width();
+                if width > 8.0 {
+                    drag_filler(ui, vec2(width, 32.0), false);
+                }
+            });
+        });
+    });
+    clicked
 }

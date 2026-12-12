@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, ScrollArea, Sense,
-    TextEdit, Ui, vec2,
+    self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, ScrollArea, Sense, Ui,
+    vec2,
 };
 use factorio_launcher_core::{
     APP_NAME, DataDir, FactorioInstall, InstallSource, Profile, ProfileStore, SaveFile, Settings,
@@ -15,9 +15,11 @@ use factorio_launcher_core::{
 };
 
 use crate::{
+    skin::Backdrop,
     theme::{self, color},
     widgets::{
-        self, FButton, PanelKind, ProfileItem, dialog, dialog_buttons, heading, panel, weak,
+        self, FButton, ProfileItem, TabbedPane, deep_panel, dialog, dialog_body, dialog_buttons,
+        heading, text_field, weak,
     },
 };
 
@@ -209,7 +211,7 @@ impl LauncherApp {
     // 画面
 
     fn title_bar(&mut self, ui: &mut Ui) {
-        widgets::title_bar(ui, APP_NAME, |ui| {
+        widgets::title_bar(ui, APP_NAME, true, |ui| {
             if ui.add(FButton::new("設定")).clicked() {
                 self.dialog = Some(Dialog::Settings {
                     exe: self
@@ -225,20 +227,19 @@ impl LauncherApp {
     }
 
     fn profile_column(&mut self, ui: &mut Ui) {
-        heading(ui, "プロファイル");
-        ui.add_space(2.0);
-
-        let button_row = ui.spacing().interact_size.y + 10.0;
+        // ボタンの行（高さ 28）と、くぼみの縁・間隔のぶんを残す
+        let button_row = ui.spacing().interact_size.y + 16.0;
         let list_height = (ui.available_height() - button_row).max(80.0);
         let mut clicked = None;
-        panel(ui, PanelKind::Deep, |ui| {
+        deep_panel(ui, Backdrop::Frame, 0, |ui| {
             ScrollArea::vertical()
-                .max_height(list_height - 8.0)
+                .max_height(list_height)
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    // Factorio のリストと同じく、項目は隙間なく並べる
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     if self.profiles.is_empty() {
-                        ui.add_space(8.0);
+                        ui.add_space(12.0);
                         ui.vertical_centered(|ui| {
                             ui.label(weak("まだプロファイルがありません"));
                         });
@@ -266,7 +267,7 @@ impl LauncherApp {
             self.select(id);
         }
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.add(FButton::confirm("新規作成")).clicked() {
                 self.dialog = Some(Dialog::Create {
@@ -308,36 +309,36 @@ impl LauncherApp {
             return;
         };
 
-        panel(ui, PanelKind::Shallow, |ui| {
+        // くぼんだパネルの上に、プロファイルの名前とタブを並べる（Factorio のタブ付きの画面と同じ組み方）
+        deep_panel(ui, Backdrop::Frame, 0, |ui| {
             ui.set_min_size(ui.available_size());
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
-                widgets::paint_profile_icon(
-                    ui,
-                    rect,
-                    profile.name(),
-                    widgets::icon_color(&profile.id),
-                );
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(profile.name())
-                            .text_style(theme::title_style())
-                            .color(color::HEADING),
+            Frame::NONE.inner_margin(12).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
+                    widgets::paint_profile_icon(
+                        ui,
+                        rect,
+                        profile.name(),
+                        widgets::icon_color(&profile.id),
                     );
-                    let played = profile.meta.last_played_at.map_or_else(
-                        || "まだ遊んでいません".to_owned(),
-                        |ts| format!("最終プレイ {}", format::local_datetime(ts)),
-                    );
-                    ui.label(weak(format!(
-                        "作成 {}　·　{played}",
-                        format::local_datetime(profile.meta.created_at)
-                    )));
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        widgets::title(ui, profile.name());
+                        let played = profile.meta.last_played_at.map_or_else(
+                            || "まだ遊んでいません".to_owned(),
+                            |ts| format!("最終プレイ {}", format::local_datetime(ts)),
+                        );
+                        ui.label(weak(format!(
+                            "作成 {}　·　{played}",
+                            format::local_datetime(profile.meta.created_at)
+                        )));
+                    });
                 });
             });
-            ui.add_space(10.0);
 
-            let tab_changed = widgets::tab_bar(
+            let mut pane = TabbedPane::begin(ui);
+            let tab_changed = pane.tabs(
                 ui,
                 &mut self.tab,
                 &[
@@ -350,30 +351,26 @@ impl LauncherApp {
             if tab_changed && self.tab == Tab::Saves {
                 self.reload_saves();
             }
-            ui.add_space(2.0);
-            panel(ui, PanelKind::Deep, |ui| {
-                ui.set_min_size(ui.available_size());
-                Frame::NONE.inner_margin(8).show(ui, |ui| match self.tab {
-                    Tab::Mods => self.mods_tab(ui),
-                    Tab::Saves => self.saves_tab(ui, &profile),
-                    Tab::Settings => self.profile_settings_tab(ui, &profile),
-                });
+            pane.content(ui, |ui| match self.tab {
+                Tab::Mods => self.mods_tab(ui),
+                Tab::Saves => self.saves_tab(ui, &profile),
+                Tab::Settings => self.profile_settings_tab(ui, &profile),
             });
         });
     }
 
     fn empty_state(&mut self, ui: &mut Ui) {
-        panel(ui, PanelKind::Shallow, |ui| {
+        deep_panel(ui, Backdrop::Frame, 12, |ui| {
             ui.set_min_size(ui.available_size());
             ui.add_space(ui.available_height() * 0.3);
             ui.vertical_centered(|ui| {
-                heading(ui, "プロファイルを作りましょう");
+                widgets::title(ui, "プロファイルを作りましょう");
                 ui.add_space(4.0);
                 ui.label(weak(
                     "プロファイルごとに Mod・セーブ・Mod 設定が分かれます。\nバニラ用、Mod パック用など、遊び方ごとに作ってください。",
                 ));
                 ui.add_space(12.0);
-                if ui.add(FButton::confirm("新規作成").min_size(vec2(160.0, 36.0))).clicked() {
+                if ui.add(FButton::confirm("新規作成").forward()).clicked() {
                     self.dialog = Some(Dialog::Create {
                         name: String::new(),
                         error: None,
@@ -419,7 +416,7 @@ impl LauncherApp {
                 reload = ui.add(FButton::new("再読み込み")).clicked();
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         match &self.saves {
             Err(e) => {
                 ui.colored_label(color::ERROR, e);
@@ -430,26 +427,33 @@ impl LauncherApp {
                 ));
             }
             Ok(saves) => {
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    egui::Grid::new("saves")
-                        .num_columns(3)
-                        .spacing(vec2(24.0, 6.0))
-                        .striped(true)
+                // くぼみの縁が下の面の余白に収まるよう、高さを少し残す
+                let height = (ui.available_height() - 4.0).max(60.0);
+                deep_panel(ui, Backdrop::Shallow, 8, |ui| {
+                    ScrollArea::vertical()
+                        .max_height(height - 16.0)
+                        .auto_shrink(false)
                         .show(ui, |ui| {
-                            ui.label(weak("名前"));
-                            ui.label(weak("更新日時"));
-                            ui.label(weak("サイズ"));
-                            ui.end_row();
-                            for save in saves {
-                                ui.label(&save.name);
-                                ui.label(
-                                    save.modified
-                                        .map(format::local_datetime)
-                                        .unwrap_or_default(),
-                                );
-                                ui.label(format::file_size(save.size));
-                                ui.end_row();
-                            }
+                            egui::Grid::new("saves")
+                                .num_columns(3)
+                                .spacing(vec2(24.0, 6.0))
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    ui.label(weak("名前"));
+                                    ui.label(weak("更新日時"));
+                                    ui.label(weak("サイズ"));
+                                    ui.end_row();
+                                    for save in saves {
+                                        ui.label(&save.name);
+                                        ui.label(
+                                            save.modified
+                                                .map(format::local_datetime)
+                                                .unwrap_or_default(),
+                                        );
+                                        ui.label(format::file_size(save.size));
+                                        ui.end_row();
+                                    }
+                                });
                         });
                 });
             }
@@ -471,7 +475,7 @@ impl LauncherApp {
         heading(ui, "名前");
         if let Some((_, name)) = &mut self.rename {
             ui.horizontal(|ui| {
-                let edit = ui.add(TextEdit::singleline(name).desired_width(320.0));
+                let edit = text_field(ui, name, "", 320.0);
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let changed = name.trim() != profile.name();
                 if (ui.add_enabled(changed, FButton::new("変更")).clicked() || enter) && changed {
@@ -498,26 +502,33 @@ impl LauncherApp {
         }
     }
 
+    /// 下の行。Factorio のダイアログの下の行と同じく、つまみの縦縞の右に決定（プレイ）ボタンを置く。
     fn bottom_bar(&mut self, ui: &mut Ui) {
+        let height = 40.0;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled(
                     false,
                     FButton::confirm("プレイ")
+                        .forward()
                         .large()
-                        .min_size(vec2(220.0, 48.0)),
+                        .min_size(vec2(220.0, height)),
                 )
                 .on_disabled_hover_text("ゲームの起動は次のマイルストーン（M3）で対応します");
 
-                // 使う Factorio の詳細は設定ダイアログに出す。ここには遊べない理由だけを出す
-                if self.active_install().is_none() {
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    // 使う Factorio の詳細は設定ダイアログに出す。ここには遊べない理由だけを出す
+                    if self.active_install().is_none() {
                         ui.colored_label(
                             color::WARNING,
                             "Factorio が見つかりません。右上の「設定」で場所を指定してください",
                         );
-                    });
-                }
+                    }
+                    let width = ui.available_width();
+                    if width > 8.0 {
+                        widgets::drag_filler(ui, vec2(width, height), true);
+                    }
+                });
             });
         });
     }
@@ -658,53 +669,61 @@ impl LauncherApp {
     ) -> DialogAction {
         let mut open_data_dir = false;
         let ((closed, saved), close) = dialog(ctx, "settings", "設定", 560.0, |ui| {
-            heading(ui, "Factorio 本体");
-            self.factorio_status(ui);
-            ui.add_space(6.0);
-            ui.label(weak("factorio.exe の場所。空欄なら自動で探します。"));
-            ui.add(
-                TextEdit::singleline(exe)
-                    .hint_text(r"例: D:\Games\Factorio\bin\x64\factorio.exe")
-                    .desired_width(f32::INFINITY),
-            );
-            if let Some(error) = error {
-                ui.colored_label(color::ERROR, error);
-            }
-
-            let detected = &self.detected;
-            ui.add_space(4.0);
-            if detected.is_empty() {
-                ui.label(weak("自動では見つかりませんでした"));
-            } else {
-                ui.label(weak("見つかった Factorio:"));
-                for install in detected {
-                    ui.horizontal(|ui| {
-                        if ui.add(FButton::new("使う")).clicked() {
-                            *exe = install.exe.display().to_string();
-                        }
-                        ui.vertical(|ui| {
-                            ui.label(install.summary());
-                            ui.label(weak(install.exe.display().to_string()).small());
-                        });
-                    });
-                }
-            }
-
-            ui.add_space(12.0);
-            heading(ui, "データフォルダ");
-            ui.label(weak("プロファイルと Mod のキャッシュを置く場所です。"));
-            ui.horizontal(|ui| {
-                ui.label(self.data_dir.root().display().to_string());
-                open_data_dir = ui.add(FButton::new("開く")).clicked();
-            });
-            if self.data_dir.is_overridden() {
-                ui.colored_label(
-                    color::WARNING,
-                    RichText::new(format!("環境変数 {DATA_DIR_ENV} で場所を変えています")).small(),
+            dialog_body(ui, |ui| {
+                heading(ui, "Factorio 本体");
+                self.factorio_status(ui);
+                ui.add_space(6.0);
+                ui.label(weak("factorio.exe の場所。空欄なら自動で探します。"));
+                text_field(
+                    ui,
+                    exe,
+                    r"例: D:\Games\Factorio\bin\x64\factorio.exe",
+                    f32::INFINITY,
                 );
-            }
+                if let Some(error) = error {
+                    ui.colored_label(color::ERROR, error);
+                }
 
-            dialog_buttons(ui, FButton::danger("閉じる"), FButton::confirm("保存"))
+                let detected = &self.detected;
+                ui.add_space(4.0);
+                if detected.is_empty() {
+                    ui.label(weak("自動では見つかりませんでした"));
+                } else {
+                    ui.label(weak("見つかった Factorio:"));
+                    for install in detected {
+                        ui.horizontal(|ui| {
+                            if ui.add(FButton::new("使う")).clicked() {
+                                *exe = install.exe.display().to_string();
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(install.summary());
+                                ui.label(weak(install.exe.display().to_string()).small());
+                            });
+                        });
+                    }
+                }
+
+                ui.add_space(12.0);
+                heading(ui, "データフォルダ");
+                ui.label(weak("プロファイルと Mod のキャッシュを置く場所です。"));
+                ui.horizontal(|ui| {
+                    ui.label(self.data_dir.root().display().to_string());
+                    open_data_dir = ui.add(FButton::new("開く")).clicked();
+                });
+                if self.data_dir.is_overridden() {
+                    ui.colored_label(
+                        color::WARNING,
+                        RichText::new(format!("環境変数 {DATA_DIR_ENV} で場所を変えています"))
+                            .small(),
+                    );
+                }
+            });
+            dialog_buttons(
+                ui,
+                Some(FButton::danger("閉じる")),
+                FButton::confirm("保存"),
+            )
         });
         if open_data_dir {
             DialogAction::OpenFolder(self.data_dir.root().to_owned())
@@ -727,9 +746,9 @@ fn close_or_keep(close: bool) -> DialogAction {
 /// 組み込み Mod の表の 1 行（Grid の中で使う）。
 fn builtin_mod_row(ui: &mut Ui, name: &str, kind: &str, installed: bool) {
     let (text, text_color) = if installed {
-        ("導入済み", color::GREEN_HOVER)
+        ("導入済み", color::SUCCESS)
     } else {
-        ("未導入", color::TEXT_DISABLED)
+        ("未導入", color::TEXT_WEAK)
     };
     ui.label(name);
     ui.label(weak(kind));
@@ -747,22 +766,23 @@ fn name_dialog(
     on_submit: impl FnOnce(String) -> DialogAction,
 ) -> DialogAction {
     let ((cancelled, submitted), close) = dialog(ctx, "name", title, 420.0, |ui| {
-        ui.label("名前");
-        let edit = ui.add(
-            TextEdit::singleline(name)
-                .hint_text("例: Krastorio 2")
-                .desired_width(f32::INFINITY),
+        let enter = dialog_body(ui, |ui| {
+            ui.label("名前");
+            let edit = text_field(ui, name, "例: Krastorio 2", f32::INFINITY);
+            if !*focused {
+                edit.request_focus();
+                *focused = true;
+            }
+            if let Some(error) = error {
+                ui.colored_label(color::ERROR, error);
+            }
+            edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+        });
+        let (cancelled, submitted) = dialog_buttons(
+            ui,
+            Some(FButton::danger("キャンセル")),
+            FButton::confirm(confirm),
         );
-        if !*focused {
-            edit.request_focus();
-            *focused = true;
-        }
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        if let Some(error) = error {
-            ui.colored_label(color::ERROR, error);
-        }
-        let (cancelled, submitted) =
-            dialog_buttons(ui, FButton::danger("キャンセル"), FButton::confirm(confirm));
         (cancelled, submitted || enter)
     });
     if submitted {
@@ -775,19 +795,25 @@ fn name_dialog(
 fn delete_dialog(ctx: &egui::Context, profile: &Profile, save_count: usize) -> DialogAction {
     let ((cancelled, confirmed), close) =
         dialog(ctx, "delete", "プロファイルの削除", 440.0, |ui| {
-            ui.label(format!("「{}」を削除しますか？", profile.name()));
-            ui.add_space(4.0);
-            let saves = if save_count == 0 {
-                "Mod や設定を含め".to_owned()
-            } else {
-                format!("セーブ {save_count} 個を含め")
-            };
-            ui.colored_label(
-                color::WARNING,
-                format!("{saves}、フォルダごと削除します。元に戻せません。"),
-            );
-            ui.label(weak(profile.dir.display().to_string()).small());
-            dialog_buttons(ui, FButton::new("キャンセル"), FButton::danger("削除する"))
+            dialog_body(ui, |ui| {
+                ui.label(format!("「{}」を削除しますか？", profile.name()));
+                ui.add_space(4.0);
+                let saves = if save_count == 0 {
+                    "Mod や設定を含め".to_owned()
+                } else {
+                    format!("セーブ {save_count} 個を含め")
+                };
+                ui.colored_label(
+                    color::WARNING,
+                    format!("{saves}、フォルダごと削除します。元に戻せません。"),
+                );
+                ui.label(weak(profile.dir.display().to_string()).small());
+            });
+            dialog_buttons(
+                ui,
+                Some(FButton::new("キャンセル")),
+                FButton::danger("削除する"),
+            )
         });
     if confirmed {
         DialogAction::Delete(profile.clone())
@@ -797,38 +823,43 @@ fn delete_dialog(ctx: &egui::Context, profile: &Profile, save_count: usize) -> D
 }
 
 fn error_dialog(ctx: &egui::Context, message: &str) -> DialogAction {
-    let (ok, close) = dialog(ctx, "error", "エラー", 440.0, |ui| {
-        ui.colored_label(color::ERROR, message);
-        ui.add_space(10.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(FButton::new("OK")).clicked()
-        })
-        .inner
+    let ((_, ok), close) = dialog(ctx, "error", "エラー", 440.0, |ui| {
+        dialog_body(ui, |ui| {
+            ui.colored_label(color::ERROR, message);
+        });
+        dialog_buttons(ui, None, FButton::new("OK"))
     });
     close_or_keep(ok || close)
 }
 
 impl eframe::App for LauncherApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let full = ui.max_rect();
+        // ウィンドウ全体を Factorio のウィンドウの地にする。パネルは地を塗らずに上に重ねる。
+        // くぼんだパネルの縁は外側 4 ポイントに描くので、パネルの余白はどこも 4 以上にする
+        widgets::paint_window(ui, ui.max_rect());
         Panel::top("title_bar")
             .frame(widgets::plain_frame(Margin {
                 left: 12,
                 right: 12,
-                top: 10,
-                bottom: 6,
+                top: 8,
+                bottom: 4,
             }))
             .show_separator_line(false)
             .show(ui, |ui| self.title_bar(ui));
         Panel::bottom("bottom_bar")
-            .frame(widgets::plain_frame(Margin::symmetric(12, 10)))
+            .frame(widgets::plain_frame(Margin {
+                left: 12,
+                right: 12,
+                top: 8,
+                bottom: 12,
+            }))
             .show_separator_line(false)
             .show(ui, |ui| self.bottom_bar(ui));
         Panel::left("profiles")
             .frame(widgets::plain_frame(Margin {
                 left: 12,
                 right: 6,
-                top: 4,
+                top: 8,
                 bottom: 4,
             }))
             .resizable(false)
@@ -839,11 +870,10 @@ impl eframe::App for LauncherApp {
             .frame(widgets::plain_frame(Margin {
                 left: 6,
                 right: 12,
-                top: 4,
+                top: 8,
                 bottom: 4,
             }))
             .show(ui, |ui| self.details(ui));
-        widgets::paint_outer_bevel(ui, full);
 
         self.show_dialog(ui.ctx());
     }

@@ -34,6 +34,10 @@ cargo test --workspace
   ランチャー自身のデータ（プロファイル・`launcher.toml`）は `dev-data/` に書かれる（git 管理外）
 - egui は 0.38。`Panel::left/top`、`Id::unique`、`App::ui` など、0.3x 前半から API が変わっている。
   迷ったら `~/.cargo/registry/src/*/egui-0.38.0/src` を読む
+- 見た目は Factorio 2.x に合わせる（1.1 以前の平らな面取りではない）。部品の質感は `crates/app/src/skin.rs` に色の値で持つ。
+  寄せ直すときは、手元の Factorio の `data/core/prototypes/style.lua`（部品ごとの素材の位置）と
+  `data/core/graphics/gui-new.png`（素材。2 倍の解像度で、等倍の画面では半分の大きさで描かれる）を読んで色を測る。
+  素材の画像はリポジトリに入れない
 - Claude デスクトップアプリから起動したプロセスは MSIX のファイル仮想化を受け、`%APPDATA%` への書き込みが
   `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming` にリダイレクトされる（読み取りは本物が見える）。
   ランチャーや Factorio を Claude から起動して書き込み結果を確かめると、実際とは違う場所を見ることになる。
