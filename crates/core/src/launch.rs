@@ -1,6 +1,7 @@
 //! プロファイルでの Factorio の起動と、終了の検知。
 //!
 //! プロファイルのフォルダを write-data にした `config.ini` を作り、`--config` で渡す（DESIGN.md の方式 A）。
+//! 標準プロファイルだけは `--config` を渡さず、ランチャーを使わないときと同じように起動する。
 
 use std::{
     fs::{self, File},
@@ -14,8 +15,8 @@ use std::{
 use jiff::Timestamp;
 
 use crate::{
-    DataDir, Error, FactorioInstall, MainData, Profile, Result, error::IoResultExt,
-    factorio::STEAM_APP_ID, fs_util, ini::Ini, shared,
+    DataDir, Error, FactorioInstall, MainData, Profile, Result, Server, error::IoResultExt,
+    factorio::STEAM_APP_ID, fs_util, ini::Ini, server, shared,
 };
 
 /// Factorio が動いている間、write-data に作って掴んだままにするファイル。
@@ -33,6 +34,8 @@ pub enum LaunchTarget {
     MainMenu,
     /// セーブを読み込んで始める
     Save(PathBuf),
+    /// 外部サーバーにつないで始める
+    Server(Server),
 }
 
 /// 起動に必要なもの。
@@ -81,19 +84,25 @@ pub fn launch(
         return Err(Error::SaveNotFound(path.clone()));
     }
 
-    let share_blueprints = profile.meta.share_blueprints;
-    let shared_dir = ctx.data_dir.shared_dir();
-    // 前回の終了を見届けられなかったとき（ランチャーを先に閉じたなど）のぶんを集めてから配る
-    shared::collect(&profile.dir, &shared_dir, share_blueprints)?;
-    shared::distribute(
-        &profile.dir,
-        &shared_dir,
-        ctx.main.map(MainData::dir),
-        share_blueprints,
-    )?;
-    let config = prepare_config(ctx, profile)?;
+    if !profile.is_standard() {
+        let share_blueprints = profile.meta.share_blueprints;
+        let shared_dir = ctx.data_dir.shared_dir();
+        // 前回の終了を見届けられなかったとき（ランチャーを先に閉じたなど）のぶんを集めてから配る
+        shared::collect(&profile.dir, &shared_dir, share_blueprints)?;
+        shared::distribute(
+            &profile.dir,
+            &shared_dir,
+            ctx.main.map(MainData::dir),
+            share_blueprints,
+        )?;
+    }
+    let config = if needs_config(ctx, profile) {
+        Some(prepare_config(ctx, profile)?)
+    } else {
+        None
+    };
 
-    let child = command(ctx.install, &config, target)?
+    let child = command(ctx.install, config.as_deref(), target)?
         .spawn()
         .at(&ctx.install.exe)?;
     let process = GameProcess {
@@ -101,17 +110,46 @@ pub fn launch(
         profile_dir: profile.dir.clone(),
         started: Instant::now(),
     };
-    profile.meta.last_played_at = Some(Timestamp::now());
+    let now = Timestamp::now();
+    profile.meta.last_played_at = Some(now);
+    if let LaunchTarget::Server(server) = target
+        && let Some(server) = server::find_mut(profile, &server.address)
+    {
+        server.last_played_at = Some(now);
+    }
     profile.save_meta()?;
     Ok(process)
 }
 
+/// `--config` で設定ファイルを渡すか。
+///
+/// 標準プロファイルでは渡さず、いつもの場所の設定とデータをそのまま使わせる。
+/// ただし環境変数で場所を変えているときは、渡さないと本物のデータを使ってしまう。
+fn needs_config(ctx: LaunchContext<'_>, profile: &Profile) -> bool {
+    !profile.is_standard() || ctx.main.is_some_and(MainData::is_overridden)
+}
+
 /// 起動する前の Factorio のコマンド。
-fn command(install: &FactorioInstall, config: &Path, target: &LaunchTarget) -> Result<Command> {
+fn command(
+    install: &FactorioInstall,
+    config: Option<&Path>,
+    target: &LaunchTarget,
+) -> Result<Command> {
     let mut command = Command::new(&install.exe);
-    command.arg("--config").arg(config);
-    if let LaunchTarget::Save(path) = target {
-        command.arg("--load-game").arg(absolute(path)?);
+    if let Some(config) = config {
+        command.arg("--config").arg(config);
+    }
+    match target {
+        LaunchTarget::MainMenu => {}
+        LaunchTarget::Save(path) => {
+            command.arg("--load-game").arg(absolute(path)?);
+        }
+        LaunchTarget::Server(server) => {
+            command.arg("--mp-connect").arg(&server.address);
+            if !server.password.is_empty() {
+                command.arg("--password").arg(&server.password);
+            }
+        }
     }
     if install.is_steam_build() {
         // Steam 版は直接起動すると自分を終わらせ、Steam に起動を頼み直す。そのとき引数の確認画面が出て、
@@ -235,6 +273,9 @@ impl GameProcess {
 pub fn after_exit(data_dir: &DataDir, profile: &mut Profile) -> Result<()> {
     profile.meta.last_played_at = Some(Timestamp::now());
     profile.save_meta()?;
+    if profile.is_standard() {
+        return Ok(());
+    }
     shared::collect(
         &profile.dir,
         &data_dir.shared_dir(),
@@ -360,7 +401,7 @@ mod tests {
     fn command_line() {
         let s = setup();
         let args = |target: &LaunchTarget| -> Vec<String> {
-            command(&s.install, Path::new("C:/p/config.ini"), target)
+            command(&s.install, Some(Path::new("C:/p/config.ini")), target)
                 .unwrap()
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -375,10 +416,29 @@ mod tests {
             args(&LaunchTarget::Save(save.clone()))[2..],
             ["--load-game".to_owned(), save.display().to_string()]
         );
+        let server = |password| {
+            LaunchTarget::Server(Server::new("S", "example.com:34197", password).unwrap())
+        };
+        assert_eq!(
+            args(&server(""))[2..],
+            ["--mp-connect", "example.com:34197"]
+        );
+        assert_eq!(
+            args(&server("pass word"))[2..],
+            [
+                "--mp-connect",
+                "example.com:34197",
+                "--password",
+                "pass word"
+            ]
+        );
+        // 標準プロファイルは、いつもの Factorio と同じく何も渡さない
+        let plain = command(&s.install, None, &LaunchTarget::MainMenu).unwrap();
+        assert_eq!(plain.get_args().count(), 0);
 
         // スタンドアロン版には Steam の App ID を渡さない
         let has_app_id = |install: &FactorioInstall| {
-            command(install, Path::new("c"), &LaunchTarget::MainMenu)
+            command(install, None, &LaunchTarget::MainMenu)
                 .unwrap()
                 .get_envs()
                 .any(|(k, _)| k == "SteamAppId")
@@ -387,6 +447,25 @@ mod tests {
         fs::create_dir_all(s.install.exe.parent().unwrap()).unwrap();
         fs::write(s.install.exe.with_file_name("steam_api64.dll"), b"").unwrap();
         assert!(has_app_id(&s.install));
+    }
+
+    #[test]
+    fn standard_profile_gets_config_only_when_overridden() {
+        let mut s = setup();
+        s.store.set_standard_dir(Some(s.main.dir().to_owned()));
+        let standard = s.store.get(crate::profile::STANDARD_ID).unwrap();
+        let normal = s.store.create("Vanilla").unwrap();
+        assert!(!needs_config(s.ctx(), &standard));
+        assert!(needs_config(s.ctx(), &normal));
+
+        s.main = MainData::overridden_at(s.main.dir());
+        assert!(needs_config(s.ctx(), &standard));
+        let path = prepare_config(s.ctx(), &standard).unwrap();
+        assert_eq!(path, s.main.config_file());
+        assert_eq!(
+            read_ini(&path).unwrap().unwrap().get("path", "write-data"),
+            Some(s.main.dir().to_string_lossy().as_ref())
+        );
     }
 
     #[test]

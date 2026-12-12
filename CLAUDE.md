@@ -32,6 +32,8 @@ cargo test --workspace
 
 - `cargo run` / `cargo test` では `.cargo/config.toml` により `FACTORIO_LAUNCHER_DATA_DIR` が `dev-data/` を指す。
   ランチャー自身のデータ（プロファイル・`launcher.toml`）は `dev-data/` に書かれる（git 管理外）
+- 標準プロファイルは既存の Factorio のデータをそのまま使う。`cargo run` では `FACTORIO_LAUNCHER_MAIN_DIR` が `dev-data/main/` を指し、
+  本物の `%APPDATA%\Factorio` は取り込みの元にもならない。取り込みを試すときは `dev-data/main/` に `mods/` や `saves/` をコピーして置く
 - egui は 0.38。`Panel::left/top`、`Id::unique`、`App::ui` など、0.3x 前半から API が変わっている。
   迷ったら `~/.cargo/registry/src/*/egui-0.38.0/src` を読む
 - 見た目は Factorio 2.x に合わせる（1.1 以前の平らな面取りではない）。部品の質感は `crates/app/src/skin.rs` に色の値で持つ。
@@ -44,9 +46,10 @@ cargo test --workspace
   実機での確認は `explorer.exe <exe>` で起動するか、利用者に起動してもらう
 - Steam 版の Factorio を直接起動するときは、環境変数 `SteamAppId=427520` を渡す（`core/src/launch.rs`）。
   渡さないと Steam が引数の確認画面を出し、後から勝手に起動することがある。手で試すときも付ける
-- 本物の Factorio やセーブを使って確かめるときは、`FACTORIO_LAUNCHER_DATA_DIR` を一時フォルダに向ける。
-  `%APPDATA%\Factorio` からは読み取るだけにする（取り込み・`shared/` の処理もそうなっている）
-- Mod Portal のトークンは URL に入る。エラー・ログ・テストの出力に URL を出さない
+- 本物の Factorio やセーブを使って確かめるときは、`FACTORIO_LAUNCHER_DATA_DIR` と `FACTORIO_LAUNCHER_MAIN_DIR` の両方を一時フォルダに向ける。
+  後のほうを忘れると、標準プロファイルの操作が本物の `%APPDATA%\Factorio` を書き換える。標準プロファイルのほかの処理
+  （取り込み・`shared/`）は、`%APPDATA%\Factorio` からは読み取るだけにする
+- Mod Portal のトークンは URL に入る。エラー・ログ・テストの出力に URL を出さない。サーバーのパスワードも出さない（`Server` の `Debug` は伏せてある）
 - 通信やファイルのコピーなど時間のかかる処理は、`app/src/jobs.rs` の `Job` で別のスレッドに出す
 - アイコンを変えるときは `crates/app/examples/make_icon.rs` を直して
   `cargo run -p factorio-launcher --example make_icon` で作り直す

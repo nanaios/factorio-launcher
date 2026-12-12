@@ -30,6 +30,9 @@ pub enum Error {
     #[error("{} はプロファイルのフォルダではないため削除しません", .0.display())]
     NotAProfileDir(PathBuf),
 
+    #[error("標準のプロファイルは、複製も削除もできません")]
+    StandardProfile,
+
     #[error("{} に Factorio が見つかりません", .0.display())]
     FactorioNotFound(PathBuf),
 
@@ -38,6 +41,17 @@ pub enum Error {
 
     #[error("セーブ {} が見つかりません", .0.display())]
     SaveNotFound(PathBuf),
+
+    #[error(
+        "「{0}」はサーバーのアドレスとして読めません。「example.com」や「192.168.0.10:34197」のように入力してください"
+    )]
+    InvalidServerAddress(String),
+
+    #[error("同じアドレスのサーバー「{0}」がすでにあります")]
+    ServerExists(String),
+
+    #[error("サーバー {0} が見つかりません")]
+    ServerNotFound(String),
 
     #[error("{} は Factorio の Mod として読めません: {message}", path.display())]
     InvalidMod { path: PathBuf, message: String },

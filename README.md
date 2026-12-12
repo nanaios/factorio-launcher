@@ -9,18 +9,21 @@ Rust + [egui](https://github.com/emilk/egui) 製で、UI は Factorio のゲー�
 
 ## できること
 
+- いつもの Factorio（`%APPDATA%\Factorio`）をそのまま起動する「標準の Factorio」を最初から用意
 - プロファイルの作成・複製・削除（例: 「バニラ」「Krastorio 2」「Space Age + QoL」）
 - プロファイルごとに Mod・セーブ・Mod 設定を分けて保存し、最後のセーブからそのまま起動
 - Mod の追加・削除・有効/無効の切り替えと、依存関係の問題の表示
 - Mod Portal からの検索・ダウンロード・依存関係の解決・更新の確認
 - 既存の Factorio データ（`%APPDATA%\Factorio`）や、セーブファイルからのプロファイル作成
 - セーブの画面写真の表示・バックアップ・プロファイル間のコピー、Mod をセーブに合わせる
+- 外部のマルチプレイサーバーを登録し、セーブと同じ一覧からそのまま接続
 - Factorio 2.x 風の UI
 
 Mod Portal からのダウンロードには factorio.com のアカウントが必要です。Factorio のゲーム内でログインしておくと、
 ランチャーがその情報を使います（パスワードは扱いません）。
 
-プロファイルのデータは `%APPDATA%\factorio-launcher` に置きます。元の `%APPDATA%\Factorio` は読み取るだけで、書き換えません。
+プロファイルのデータは `%APPDATA%\factorio-launcher` に置きます。元の `%APPDATA%\Factorio` は「標準の Factorio」が使うフォルダで、
+標準の Factorio で Mod やセーブを操作したときだけ書き換えます。ほかのプロファイルからは読み取るだけです。
 
 ## 動作環境
 
@@ -42,7 +45,8 @@ cargo build --release                   # target/release/factorio-launcher.exe �
 ```
 
 `cargo run` で起動したときは、データ（プロファイルや設定）をリポジトリ直下の `dev-data/` に置きます
-（`.cargo/config.toml` で環境変数 `FACTORIO_LAUNCHER_DATA_DIR` を設定しています）。
+（`.cargo/config.toml` で環境変数 `FACTORIO_LAUNCHER_DATA_DIR` を設定しています）。「標準の Factorio」も、
+本物の `%APPDATA%\Factorio` ではなく `dev-data/main/` を使います（`FACTORIO_LAUNCHER_MAIN_DIR`）。
 ビルドした exe を直接起動したときは `%APPDATA%\factorio-launcher` を使います。
 
 開発時のチェック:

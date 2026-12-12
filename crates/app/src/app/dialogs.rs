@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Key, RichText, ScrollArea, TextStyle, vec2};
 use factorio_launcher_core::{
-    FactorioInstall, InstallSource, LaunchTarget, Profile, Result, SaveFile, format,
+    FactorioInstall, InstallSource, LaunchTarget, PlayEntry, Profile, Result, SaveFile, Server,
+    format,
     import::ImportOptions,
     mods::{Plan, ProfileMods, cache::CacheUsage},
     os,
     paths::DATA_DIR_ENV,
     portal::Credentials,
-    profile, saves, update,
+    profile, saves, server, update,
 };
 
 use super::{LauncherApp, Tab, actions::PlanTarget};
@@ -19,9 +20,12 @@ use crate::{
     theme::color,
     widgets::{
         FButton, checkbox, deep_panel, dialog, dialog_body, dialog_buttons, heading, list_row,
-        progress_bar, text_field, weak,
+        password_field, progress_bar, text_field, weak,
     },
 };
+
+/// サーバーを登録するダイアログに出す、最近つないだサーバーの数。
+const MAX_RECENT_SERVERS: usize = 4;
 
 /// 開いているダイアログ。
 pub(super) enum Dialog {
@@ -47,14 +51,23 @@ pub(super) enum Dialog {
         name: String,
         title: String,
     },
-    CopySave {
-        save: SaveFile,
+    FromServer {
+        server: Server,
+        form: NameForm,
+    },
+    CopyEntry {
+        entry: PlayEntry,
         /// コピー先の候補（今のプロファイルを除く）
         targets: Vec<Profile>,
         selected: usize,
     },
     DeleteSave {
         save: SaveFile,
+    },
+    Server(ServerForm),
+    DeleteServer {
+        profile: Profile,
+        server: Server,
     },
     PlayAnyway {
         profile: Profile,
@@ -109,6 +122,20 @@ impl NameForm {
         }
         edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
     }
+}
+
+/// サーバーの登録と編集の入力欄。
+pub(super) struct ServerForm {
+    profile: Profile,
+    /// 編集しているサーバーの、変える前のアドレス。登録するときは `None`
+    editing: Option<String>,
+    name: String,
+    address: String,
+    password: String,
+    /// Factorio で最近つないだサーバーのうち、まだ登録していないもの
+    recent: Vec<String>,
+    error: Option<String>,
+    focused: bool,
 }
 
 /// 既存の Factorio のデータから取り込むものの選択。
@@ -173,9 +200,29 @@ impl Dialog {
         }
     }
 
-    pub fn copy_save(save: SaveFile, current: &str, profiles: &[Profile]) -> Self {
-        Self::CopySave {
-            save,
+    pub fn from_server(server: Server) -> Self {
+        Self::FromServer {
+            form: NameForm::new(&server.name),
+            server,
+        }
+    }
+
+    pub fn edit_server(profile: Profile, server: &Server) -> Self {
+        Self::Server(ServerForm {
+            profile,
+            editing: Some(server.address.clone()),
+            name: server.name.clone(),
+            address: server.address.clone(),
+            password: server.password.clone(),
+            recent: Vec::new(),
+            error: None,
+            focused: false,
+        })
+    }
+
+    pub fn copy_entry(entry: PlayEntry, current: &str, profiles: &[Profile]) -> Self {
+        Self::CopyEntry {
+            entry,
             targets: profiles
                 .iter()
                 .filter(|p| p.id != current)
@@ -221,12 +268,25 @@ impl LauncherApp {
             Dialog::Import(form) => import_dialog(ctx, form),
             Dialog::ConfirmPlan { target, plan } => plan_dialog(ctx, target, plan),
             Dialog::RemoveMod { name, title } => remove_mod_dialog(ctx, name, title),
-            Dialog::CopySave {
-                save,
+            Dialog::FromServer { server, form } => {
+                let server = server.clone();
+                let note = "このサーバーを登録した、Mod のない新しいプロファイルを作ります。つなぐときに Factorio の「MOD をサーバーと同期」を選ぶと、サーバーと同じ Mod が入ります。";
+                name_dialog(
+                    ctx,
+                    ("サーバー用のプロファイルを作る", "作成"),
+                    Some(note),
+                    form,
+                    |name| Action::run(move |app| app.create_for_server(&name, &server)),
+                )
+            }
+            Dialog::CopyEntry {
+                entry,
                 targets,
                 selected,
-            } => copy_save_dialog(ctx, save, targets, selected),
+            } => copy_entry_dialog(ctx, entry, targets, selected),
             Dialog::DeleteSave { save } => delete_save_dialog(ctx, save),
+            Dialog::Server(form) => server_dialog(ctx, form),
+            Dialog::DeleteServer { profile, server } => delete_server_dialog(ctx, profile, server),
             Dialog::PlayAnyway {
                 profile,
                 target,
@@ -278,7 +338,7 @@ impl LauncherApp {
     }
 
     fn create_dialog(&self, ctx: &egui::Context, form: &mut NameForm) -> Action {
-        let has_main = self.main.is_some();
+        let has_main = self.can_import();
         let ((cancelled, submitted, import), close) =
             dialog(ctx, "name", "新しいプロファイル", 420.0, |ui| {
                 let (enter, import) = dialog_body(ui, |ui| {
@@ -340,6 +400,28 @@ impl LauncherApp {
                     (save, checked)
                 })
                 .collect(),
+        }));
+    }
+
+    /// サーバーを登録するダイアログを開く。
+    pub(super) fn open_add_server_dialog(&mut self, profile: Profile) {
+        let mut recent = server::recent_addresses(&self.data_dir, self.main.as_ref());
+        recent.retain(|address| {
+            let servers = &profile.meta.servers;
+            !servers
+                .iter()
+                .any(|s| s.address.eq_ignore_ascii_case(address))
+        });
+        recent.truncate(MAX_RECENT_SERVERS);
+        self.dialog = Some(Dialog::Server(ServerForm {
+            profile,
+            editing: None,
+            name: String::new(),
+            address: String::new(),
+            password: String::new(),
+            recent,
+            error: None,
+            focused: false,
         }));
     }
 
@@ -500,7 +582,8 @@ impl LauncherApp {
                         app.settings.check_updates = check_updates;
                         app.save_settings();
                         app.detect_factorio();
-                        app.reload_mods();
+                        // Factorio が変わると、標準プロファイルの使うフォルダも変わることがある
+                        app.reload_profiles();
                     })
                 }
                 Err(e) => {
@@ -789,6 +872,110 @@ fn delete_save_dialog(ctx: &egui::Context, save: &SaveFile) -> Action {
     })
 }
 
+fn delete_server_dialog(ctx: &egui::Context, profile: &Profile, server: &Server) -> Action {
+    let confirmed = confirm_dialog(
+        ctx,
+        ("サーバーの登録の削除", "削除する"),
+        &format!("「{}」を一覧から削除しますか？", server.name),
+        None,
+        "ランチャーの登録だけを消します。サーバーには何もしません。",
+    );
+    let (mut profile, address) = (profile.clone(), server.address.clone());
+    confirmed.unwrap_or_else(|| {
+        Action::run(move |app| {
+            if let Err(e) = app.store.remove_server(&mut profile, &address) {
+                app.show_error(e.to_string());
+            }
+            app.reload_profiles();
+        })
+    })
+}
+
+fn server_dialog(ctx: &egui::Context, form: &mut ServerForm) -> Action {
+    let (title, confirm) = if form.editing.is_some() {
+        ("サーバーの編集", "保存")
+    } else {
+        ("サーバーの追加", "追加")
+    };
+    let ((cancelled, submitted), close) = dialog(ctx, "server", title, 460.0, |ui| {
+        let enter = dialog_body(ui, |ui| {
+            ui.label("アドレス");
+            let address = text_field(
+                ui,
+                &mut form.address,
+                "例: example.com や 192.168.0.10:34197",
+                f32::INFINITY,
+            );
+            if !form.focused {
+                address.request_focus();
+                form.focused = true;
+            }
+            if let Some(error) = &form.error {
+                ui.colored_label(color::ERROR, error);
+            }
+            if !form.recent.is_empty() {
+                ui.label(weak("最近 Factorio でつないだサーバー").small());
+                ui.horizontal_wrapped(|ui| {
+                    for recent in &form.recent {
+                        if ui.add(FButton::new(recent.as_str()).small()).clicked() {
+                            form.address.clone_from(recent);
+                        }
+                    }
+                });
+            }
+            ui.add_space(6.0);
+            ui.label("名前（省くとアドレスになります）");
+            let name = text_field(ui, &mut form.name, "", f32::INFINITY);
+            ui.add_space(6.0);
+            ui.label("サーバーのパスワード（なければ空欄）");
+            let password = password_field(ui, &mut form.password, "", f32::INFINITY);
+            ui.label(
+                weak("パスワードは暗号化せずに、プロファイルのフォルダの profile.toml に保存します。")
+                    .small(),
+            );
+            let fields = [&address, &name, &password];
+            fields.iter().any(|r| r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter))
+        });
+        let (cancelled, submitted) = dialog_buttons(
+            ui,
+            Some(FButton::danger("キャンセル")),
+            FButton::confirm(confirm),
+        );
+        (cancelled, submitted || enter)
+    });
+    if !submitted {
+        return Action::close_or_keep(cancelled || close);
+    }
+    let server = match Server::new(&form.name, &form.address, &form.password) {
+        Ok(server) => server,
+        Err(e) => {
+            form.error = Some(e.to_string());
+            return Action::Keep;
+        }
+    };
+    // 書き込みに失敗しても入力が消えないよう、うまくいってから閉じる
+    let (mut profile, editing) = (form.profile.clone(), form.editing.clone());
+    Action::keep_and(move |app| {
+        let address = server.address.clone();
+        let result = match &editing {
+            Some(old) => app.store.update_server(&mut profile, old, server),
+            None => app.store.add_server(&mut profile, server),
+        };
+        match result {
+            Ok(()) => {
+                app.dialog = None;
+                app.reload_profiles();
+                app.saves_view.select_server(address);
+            }
+            Err(e) => {
+                if let Some(Dialog::Server(form)) = &mut app.dialog {
+                    form.error = Some(e.to_string());
+                }
+            }
+        }
+    })
+}
+
 /// 赤いボタンで決定する確認。決定されたら `None`、それ以外は次の動作を返す。
 fn confirm_dialog(
     ctx: &egui::Context,
@@ -815,16 +1002,20 @@ fn confirm_dialog(
     (!confirmed).then(|| Action::close_or_keep(cancelled || close))
 }
 
-fn copy_save_dialog(
+fn copy_entry_dialog(
     ctx: &egui::Context,
-    save: &SaveFile,
+    entry: &PlayEntry,
     targets: &[Profile],
     selected: &mut usize,
 ) -> Action {
-    let ((cancelled, confirmed), close) =
-        dialog(ctx, "copy_save", "セーブのコピー", 440.0, |ui| {
+    let ((cancelled, confirmed), close) = dialog(
+        ctx,
+        "copy_entry",
+        "プロファイルへのコピー",
+        440.0,
+        |ui| {
             dialog_body(ui, |ui| {
-                ui.label(format!("「{}」のコピー先を選んでください", save.name));
+                ui.label(format!("「{}」のコピー先を選んでください", entry.name()));
                 ui.add_space(4.0);
                 deep_panel(ui, Backdrop::Shallow, 0, |ui| {
                     ScrollArea::vertical()
@@ -847,18 +1038,29 @@ fn copy_save_dialog(
                 Some(FButton::danger("キャンセル")),
                 FButton::confirm("コピー"),
             )
-        });
+        },
+    );
     match targets.get(*selected) {
         Some(target) if confirmed => {
-            let (save, target) = (save.clone(), target.clone());
-            Action::run(
-                move |app| match saves::copy_into(&save.path, &target.saves_dir()) {
-                    Ok(_) => {
+            let (entry, mut target) = (entry.clone(), target.clone());
+            Action::run(move |app| {
+                let result = match &entry {
+                    PlayEntry::Save(save) => {
+                        saves::copy_into(&save.path, &target.saves_dir()).map(|_| ())
+                    }
+                    PlayEntry::Server(server) => server
+                        .copy()
+                        .and_then(|server| app.store.add_server(&mut target, server)),
+                };
+                match result {
+                    Ok(()) => {
+                        // サーバーは profile.toml に入っているので、読み直さないと次に古いもので上書きしてしまう
+                        app.reload_profiles();
                         app.notice = Some(format!("「{}」にコピーしました", target.name()));
                     }
                     Err(e) => app.show_error(e.to_string()),
-                },
-            )
+                }
+            })
         }
         _ => Action::close_or_keep(cancelled || close),
     }

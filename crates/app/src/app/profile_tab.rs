@@ -25,16 +25,20 @@ impl LauncherApp {
             });
         }
 
-        ui.add_space(12.0);
-        heading(ui, "ブループリント");
         let mut share = profile.meta.share_blueprints;
-        let toggled = checkbox(
-            ui,
-            &mut share,
-            "「マイブループリント」をほかのプロファイルと共有する",
-        )
-        .changed();
-        ui.label(weak("次に起動したときから変わります。").small());
+        let mut toggled = false;
+        // 標準プロファイルは共有の元になる側で、切り替えるものがない
+        if !profile.is_standard() {
+            ui.add_space(12.0);
+            heading(ui, "ブループリント");
+            toggled = checkbox(
+                ui,
+                &mut share,
+                "「マイブループリント」をほかのプロファイルと共有する",
+            )
+            .changed();
+            ui.label(weak("次に起動したときから変わります。").small());
+        }
 
         ui.add_space(12.0);
         heading(ui, "フォルダ");
@@ -42,6 +46,7 @@ impl LauncherApp {
         let mut open = None;
         ui.horizontal(|ui| {
             if ui.add(FButton::new("フォルダを開く")).clicked() {
+                let _ = std::fs::create_dir_all(&profile.dir);
                 open = Some(profile.dir.clone());
             }
             let log = profile.log_file();
@@ -53,10 +58,12 @@ impl LauncherApp {
             }
         });
         ui.add_space(4.0);
-        ui.label(
-            weak("プロファイルのセーブは Steam Cloud には同期されません。大事なセーブはバックアップしてください。")
-                .small(),
-        );
+        let note = if profile.is_standard() {
+            "ランチャーを使わずに起動した Factorio と同じフォルダです。ここで Mod やセーブを変えると、いつもの Factorio でも変わります。"
+        } else {
+            "プロファイルのセーブは Steam Cloud には同期されません。大事なセーブはバックアップしてください。"
+        };
+        ui.label(weak(note).small());
 
         if let Some(new_name) = rename_to {
             let mut renamed = profile.clone();
