@@ -17,7 +17,7 @@ use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use sha1::{Digest as _, Sha1};
 
 use crate::{
-    DataDir, Error, MainData, Result, Version, error::IoResultExt, factorio, fs_util, mods::info,
+    DataDir, Error, MainData, Result, Version, error::IoResultExt, fs_util, mods::info,
     mods::info::Dependency, shared,
 };
 
@@ -251,15 +251,11 @@ impl fmt::Debug for Credentials {
 impl Credentials {
     /// Factorio が書いた `player-data.json` のうち、新しいものから順に探す。
     pub fn find(data_dir: &DataDir, main: Option<&MainData>) -> Option<Self> {
-        let mut files = vec![data_dir.shared_dir().join(shared::PLAYER_DATA)];
-        files.extend(main.map(|m| m.dir().join(shared::PLAYER_DATA)));
-        files.extend(factorio::steam_cloud_player_data());
-        Self::find_in(files)
+        Self::find_in(shared::player_data_files(data_dir, main))
     }
 
     fn find_in(mut files: Vec<PathBuf>) -> Option<Self> {
-        let modified = |p: &PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
-        files.sort_by_cached_key(|p| std::cmp::Reverse(modified(p)));
+        shared::sort_newest_first(&mut files);
         files.iter().find_map(|p| Self::read(p))
     }
 

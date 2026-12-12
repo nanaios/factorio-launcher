@@ -3,7 +3,7 @@
 //! Factorio はこれらを write-data の直下に書くので、プロファイルごとに分けたままだと
 //! ログインもブループリントもプロファイルごとになってしまう。そこで `shared/` に最新のものを置き、
 //! 起動の前にプロファイルへ配り、終了の後に集める。既存の `%APPDATA%\Factorio` からは読み取るだけで、
-//! 書き戻さない。
+//! 書き戻さない（標準プロファイルはそのフォルダをそのまま使うので、ここでの処理をしない）。
 //!
 //! Steam 版で Steam Cloud が有効なときは、Factorio が自分で Steam Cloud に保存して共有する。
 //! そのときプロファイルのフォルダには書かれないので、ここでの処理は何もしない。
@@ -14,7 +14,7 @@ use std::{
     time::SystemTime,
 };
 
-use crate::{Result, error::IoResultExt, fs_util};
+use crate::{DataDir, MainData, Result, error::IoResultExt, factorio, fs_util};
 
 /// ログイン情報（Mod Portal のトークン）とゲーム全体の記録。
 pub(crate) const PLAYER_DATA: &str = "player-data.json";
@@ -53,6 +53,19 @@ pub(crate) fn distribute(
         }
     }
     Ok(())
+}
+
+/// ログイン情報などを読める `player-data.json` の候補。
+pub(crate) fn player_data_files(data_dir: &DataDir, main: Option<&MainData>) -> Vec<PathBuf> {
+    let mut files = vec![data_dir.shared_dir().join(PLAYER_DATA)];
+    files.extend(main.map(|m| m.dir().join(PLAYER_DATA)));
+    files.extend(factorio::steam_cloud_player_data());
+    files
+}
+
+/// 更新日時の新しい順に並べる。ないファイルは最後になる。
+pub(crate) fn sort_newest_first(files: &mut [PathBuf]) {
+    files.sort_by_cached_key(|path| std::cmp::Reverse(modified(path)));
 }
 
 /// 更新日時がいちばん新しいもの。

@@ -25,7 +25,7 @@ use eframe::egui::{
 };
 use factorio_launcher_core::{
     APP_NAME, DataDir, FactorioInstall, GameProcess, InstallSource, LaunchTarget, MainData,
-    Profile, ProfileStore, SaveFile, Settings, Version, factorio, format,
+    PlayEntry, Profile, ProfileStore, Settings, Version, factorio, format,
     mods::{ModCache, ProfileMods},
     os,
     portal::{Catalog, Portal},
@@ -69,13 +69,13 @@ pub struct LauncherApp {
     manual_install: Option<FactorioInstall>,
     /// 自動で見つけた Factorio（手動指定とは別に持ち、設定ダイアログに並べる）
     detected: Vec<FactorioInstall>,
-    /// ランチャーを使わずに遊んでいたときのデータ
+    /// ランチャーを使わずに遊ぶときのデータ（標準プロファイルの中身）。フォルダはまだないことがある
     main: Option<MainData>,
 
     profiles: Vec<Profile>,
     selected: Option<String>,
-    /// 選択中のプロファイルのセーブ一覧・Mod（選択を変えたときに読み直す）
-    saves: Result<Vec<SaveFile>, String>,
+    /// 選択中のプロファイルのセーブとサーバー・Mod（選択を変えたときに読み直す）
+    entries: Result<Vec<PlayEntry>, String>,
     mods: Result<ProfileMods, String>,
     /// 選択中のプロファイルの Mod の、Mod Portal にある新しいバージョン
     mod_updates: HashMap<String, Version>,
@@ -130,7 +130,7 @@ impl LauncherApp {
             profiles: Vec::new(),
             selected: settings.last_profile.clone(),
             settings,
-            saves: Ok(Vec::new()),
+            entries: Ok(Vec::new()),
             mods: Err(String::new()),
             mod_updates: HashMap::new(),
             mod_filter: String::new(),
@@ -169,6 +169,13 @@ impl LauncherApp {
             .and_then(|exe| FactorioInstall::from_exe(exe, InstallSource::Manual).ok());
         self.detected = factorio::detect_auto();
         self.main = MainData::locate(self.active_install());
+        self.store
+            .set_standard_dir(self.main.as_ref().map(|m| m.dir().to_owned()));
+    }
+
+    /// 既存の Factorio のデータから、ほかのプロファイルに取り込めるか。
+    fn can_import(&self) -> bool {
+        self.main.as_ref().is_some_and(MainData::exists)
     }
 
     /// 使う Factorio。手動指定が有効ならそれ、なければ最初に見つかったもの。
@@ -217,8 +224,8 @@ impl LauncherApp {
     }
 
     fn reload_saves(&mut self) {
-        self.saves = match self.selected_profile() {
-            Some(profile) => profile.saves().map_err(|e| e.to_string()),
+        self.entries = match self.selected_profile() {
+            Some(profile) => profile.play_entries().map_err(|e| e.to_string()),
             None => Ok(Vec::new()),
         };
         let profile = self.selected_profile().cloned();
@@ -367,6 +374,8 @@ impl LauncherApp {
                             "プレイ中".to_owned()
                         } else if let Some(ts) = profile.meta.last_played_at {
                             format!("最終プレイ {}", format::local_datetime(ts))
+                        } else if profile.is_standard() {
+                            "いつもの Factorio のデータ".to_owned()
                         } else {
                             format!("作成 {}", format::local_datetime(profile.meta.created_at))
                         };
@@ -394,12 +403,28 @@ impl LauncherApp {
             let selected = self.selected_profile().cloned();
             // 遊んでいる間は、書き込み途中のセーブをコピーしたり消したりしないようにする
             let idle = selected.as_ref().is_some_and(|p| !self.is_running(&p.id));
-            if ui.add_enabled(idle, FButton::new("複製")).clicked()
+            let standard = selected.as_ref().is_some_and(Profile::is_standard);
+            let can_duplicate = idle && (!standard || self.can_import());
+            if ui
+                .add_enabled(can_duplicate, FButton::new("複製"))
+                .clicked()
                 && let Some(source) = selected.clone()
             {
-                self.dialog = Some(Dialog::duplicate(source));
+                if standard {
+                    // いつもの Factorio のフォルダには関係のないものも入っているので、要るものを選んでもらう
+                    self.open_import_dialog(None);
+                } else {
+                    self.dialog = Some(Dialog::duplicate(source));
+                }
             }
-            if ui.add_enabled(idle, FButton::danger("削除")).clicked()
+            if ui
+                .add_enabled(idle && !standard, FButton::danger("削除"))
+                .on_disabled_hover_text(if standard {
+                    "標準のプロファイルは削除できません"
+                } else {
+                    "プレイ中は削除できません"
+                })
+                .clicked()
                 && let Some(profile) = selected
             {
                 let save_count = profile.saves().map(|s| s.len()).unwrap_or(0);
@@ -433,14 +458,16 @@ impl LauncherApp {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         widgets::title(ui, profile.name());
+                        let origin = if profile.is_standard() {
+                            "いつもの Factorio のデータ".to_owned()
+                        } else {
+                            format!("作成 {}", format::local_datetime(profile.meta.created_at))
+                        };
                         let played = profile.meta.last_played_at.map_or_else(
                             || "まだ遊んでいません".to_owned(),
                             |ts| format!("最終プレイ {}", format::local_datetime(ts)),
                         );
-                        ui.label(weak(format!(
-                            "作成 {}　·　{played}",
-                            format::local_datetime(profile.meta.created_at)
-                        )));
+                        ui.label(weak(format!("{origin}　·　{played}")));
                     });
                 });
             });
@@ -451,7 +478,7 @@ impl LauncherApp {
                 &mut self.tab,
                 &[
                     (Tab::Mods, "Mod"),
-                    (Tab::Saves, "セーブ"),
+                    (Tab::Saves, "セーブとサーバー"),
                     (Tab::Settings, "設定"),
                 ],
             );
@@ -485,7 +512,7 @@ impl LauncherApp {
                 if ui.add(FButton::confirm("新規作成").forward()).clicked() {
                     self.dialog = Some(Dialog::create());
                 }
-                if self.main.is_some() {
+                if self.can_import() {
                     ui.add_space(4.0);
                     if ui
                         .add(FButton::new("今の Factorio から取り込む"))
@@ -502,7 +529,7 @@ impl LauncherApp {
     fn bottom_bar(&mut self, ui: &mut Ui) {
         let height = 40.0;
         let profile = self.selected_profile().cloned();
-        let latest_save = self.saves.as_ref().ok().and_then(|s| s.first()).cloned();
+        let latest = self.entries.as_ref().ok().and_then(|e| e.first()).cloned();
         let ready = profile.is_some() && self.active_install().is_some() && self.game.is_none();
         let mut target = None;
 
@@ -517,21 +544,27 @@ impl LauncherApp {
                     .forward()
                     .large()
                     .min_size(vec2(220.0, height));
-                let hint = match &latest_save {
-                    Some(save) => format!("最後のセーブ「{}」から始めます", save.name),
+                let hint = match &latest {
+                    Some(PlayEntry::Save(save)) => {
+                        format!("最後のセーブ「{}」から始めます", save.name)
+                    }
+                    Some(PlayEntry::Server(server)) => {
+                        format!("サーバー「{}」につなぎます", server.name)
+                    }
                     None => "メインメニューから始めます".to_owned(),
                 };
                 if ui.add_enabled(ready, play).on_hover_text(hint).clicked() {
-                    target = Some(match &latest_save {
-                        Some(save) => LaunchTarget::Save(save.path.clone()),
-                        None => LaunchTarget::MainMenu,
-                    });
+                    target = Some(
+                        latest
+                            .as_ref()
+                            .map_or(LaunchTarget::MainMenu, PlayEntry::target),
+                    );
                 }
-                if latest_save.is_some() {
+                if latest.is_some() {
                     let menu = FButton::new("メニューから").min_size(vec2(120.0, height));
                     if ui
                         .add_enabled(ready, menu)
-                        .on_hover_text("セーブを読み込まずに、メインメニューから始めます")
+                        .on_hover_text("セーブやサーバーを開かずに、メインメニューから始めます")
                         .clicked()
                     {
                         target = Some(LaunchTarget::MainMenu);
@@ -539,7 +572,7 @@ impl LauncherApp {
                 }
 
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    self.status_text(ui, latest_save.as_ref());
+                    self.status_text(ui, latest.as_ref());
                     let width = ui.available_width();
                     if width > 8.0 {
                         widgets::drag_filler(ui, vec2(width, height), true);
@@ -553,8 +586,8 @@ impl LauncherApp {
         }
     }
 
-    /// 下の行の左側。遊べない理由、直前の操作の結果、続きから始めるセーブの順に、1 つだけ出す。
-    fn status_text(&self, ui: &mut Ui, latest_save: Option<&SaveFile>) {
+    /// 下の行の左側。遊べない理由、直前の操作の結果、続きから始める先の順に、1 つだけ出す。
+    fn status_text(&self, ui: &mut Ui, latest: Option<&PlayEntry>) {
         let text = if self.active_install().is_none() {
             RichText::new("Factorio が見つかりません。右上の「設定」で場所を指定してください")
                 .color(color::WARNING)
@@ -562,10 +595,12 @@ impl LauncherApp {
             RichText::new(format!("「{}」をプレイ中", game.profile_name)).color(color::SUCCESS)
         } else if let Some(notice) = &self.notice {
             RichText::new(notice).color(color::HEADING)
-        } else if let Some(save) = latest_save {
-            weak(format!("続きから: {}", save.name))
         } else {
-            return;
+            match latest {
+                Some(PlayEntry::Save(save)) => weak(format!("続きから: {}", save.name)),
+                Some(PlayEntry::Server(server)) => weak(format!("サーバー: {}", server.name)),
+                None => return,
+            }
         };
         // 長いセーブ名でボタンが押し出されないよう、縦縞のぶんを残して切る
         let width = (ui.available_width() - 24.0).max(0.0);
@@ -591,7 +626,7 @@ impl LauncherApp {
         self.background.push(job);
     }
 
-    /// ランチャーだけを開き直したとき、動いたままの Factorio を見つける。
+    /// ランチャーだけを開き直したときや、ランチャーの外から起動されたときに、動いている Factorio を見つける。
     fn attach_running_game(&mut self) {
         let found = self
             .profiles

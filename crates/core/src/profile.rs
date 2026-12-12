@@ -10,6 +10,10 @@
 //!   config/        起動用の config.ini（起動のたびに [path] を書き直す）
 //!   backups/       セーブのバックアップ
 //! ```
+//!
+//! ほかに、既存の Factorio のデータ（`%APPDATA%\Factorio`）をそのまま使う**標準プロファイル**が 1 つある。
+//! ランチャーが覚えておくもの（`profile.toml` と `backups/`）だけを `profiles/_standard/` に置き、
+//! Mod やセーブは元の場所のものを使う。
 
 use std::{
     fs,
@@ -19,10 +23,15 @@ use std::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, error::IoResultExt, fs_util};
+use crate::{Error, Result, Server, error::IoResultExt, fs_util};
 
 /// プロファイル名の最大文字数。
 pub const MAX_NAME_CHARS: usize = 64;
+
+/// 標準プロファイルの ID。ほかのプロファイルの ID には使わない `_` を入れて、重ならないようにする。
+pub const STANDARD_ID: &str = "_standard";
+
+const STANDARD_NAME: &str = "標準の Factorio";
 
 const META_FILE: &str = "profile.toml";
 
@@ -48,10 +57,33 @@ pub struct ProfileMeta {
     /// 「マイブループリント」をほかのプロファイルと共有するか。
     #[serde(default = "default_true")]
     pub share_blueprints: bool,
+    /// 登録した外部サーバー。追加した順
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<Server>,
 }
 
 fn default_true() -> bool {
     true
+}
+
+impl ProfileMeta {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            created_at: Timestamp::now(),
+            last_played_at: None,
+            share_blueprints: true,
+            servers: Vec::new(),
+        }
+    }
+
+    fn load(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path).at(path)?;
+        toml::from_str(&text).map_err(|e| Error::Parse {
+            path: path.to_owned(),
+            message: e.message().to_owned(),
+        })
+    }
 }
 
 /// フォルダと結びついたプロファイル。
@@ -59,13 +91,21 @@ fn default_true() -> bool {
 pub struct Profile {
     /// フォルダ名。プロファイルを指す ID として使う。
     pub id: String,
+    /// Factorio が読み書きするフォルダ（write-data）
     pub dir: PathBuf,
+    /// ランチャーが `profile.toml` とバックアップを置くフォルダ。標準プロファイルのほかは `dir` と同じ
+    pub launcher_dir: PathBuf,
     pub meta: ProfileMeta,
 }
 
 impl Profile {
     pub fn name(&self) -> &str {
         &self.meta.name
+    }
+
+    /// 既存の Factorio のデータをそのまま使う、標準プロファイルか。
+    pub fn is_standard(&self) -> bool {
+        self.id == STANDARD_ID
     }
 
     pub fn mods_dir(&self) -> PathBuf {
@@ -81,7 +121,7 @@ impl Profile {
     }
 
     pub fn backups_dir(&self) -> PathBuf {
-        self.dir.join("backups")
+        self.launcher_dir.join("backups")
     }
 
     /// Factorio が書いたログ。一度も起動していなければない。
@@ -95,7 +135,7 @@ impl Profile {
     }
 
     fn meta_file(&self) -> PathBuf {
-        self.dir.join(META_FILE)
+        self.launcher_dir.join(META_FILE)
     }
 
     pub(crate) fn save_meta(&self) -> Result<()> {
@@ -108,12 +148,7 @@ impl Profile {
     }
 
     fn load(dir: &Path) -> Result<Self> {
-        let path = dir.join(META_FILE);
-        let text = fs::read_to_string(&path).at(&path)?;
-        let meta = toml::from_str(&text).map_err(|e| Error::Parse {
-            path: path.clone(),
-            message: e.message().to_owned(),
-        })?;
+        let meta = ProfileMeta::load(&dir.join(META_FILE))?;
         Ok(Self {
             id: dir
                 .file_name()
@@ -121,6 +156,7 @@ impl Profile {
                 .to_string_lossy()
                 .into_owned(),
             dir: dir.to_owned(),
+            launcher_dir: dir.to_owned(),
             meta,
         })
     }
@@ -129,7 +165,7 @@ impl Profile {
 /// [`ProfileStore::list`] の結果。
 #[derive(Debug, Default)]
 pub struct ProfileList {
-    /// 名前順に並べたプロファイル。
+    /// 標準プロファイル、続けて名前順に並べたほかのプロファイル。
     pub profiles: Vec<Profile>,
     /// `profile.toml` が壊れていて読めなかったもの。
     pub broken: Vec<Error>,
@@ -139,30 +175,38 @@ pub struct ProfileList {
 #[derive(Clone, Debug)]
 pub struct ProfileStore {
     dir: PathBuf,
+    /// 標準プロファイルの使う、既存の Factorio のデータフォルダ
+    standard_dir: Option<PathBuf>,
 }
 
 impl ProfileStore {
     pub fn new(profiles_dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: profiles_dir.into(),
+            standard_dir: None,
         }
+    }
+
+    /// 標準プロファイルの使うフォルダを決める。`None` なら標準プロファイルを出さない。
+    pub fn set_standard_dir(&mut self, dir: Option<PathBuf>) {
+        self.standard_dir = dir;
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// プロファイルを名前順に並べる。`profile.toml` のないフォルダは無視する。
+    /// 標準プロファイルを先頭に、ほかを名前順に並べる。`profile.toml` のないフォルダは無視する。
     pub fn list(&self) -> Result<ProfileList> {
         let mut list = ProfileList::default();
         let entries = match fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(list),
+            Ok(entries) => Some(entries),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e).at(&self.dir),
         };
-        for entry in entries {
+        for entry in entries.into_iter().flatten() {
             let dir = entry.at(&self.dir)?.path();
-            if !dir.join(META_FILE).is_file() {
+            if !dir.join(META_FILE).is_file() || dir.ends_with(STANDARD_ID) {
                 continue;
             }
             match Profile::load(&dir) {
@@ -177,10 +221,39 @@ impl ProfileStore {
                 .cmp(&b.meta.name.to_lowercase())
                 .then_with(|| a.id.cmp(&b.id))
         });
+        match self.standard() {
+            Ok(standard) => list.profiles.splice(0..0, standard).for_each(drop),
+            Err(e) => list.broken.push(e),
+        }
         Ok(list)
     }
 
+    /// 標準プロファイル。何かを覚えておくときまで、`profile.toml` は作らない。
+    fn standard(&self) -> Result<Option<Profile>> {
+        let Some(dir) = &self.standard_dir else {
+            return Ok(None);
+        };
+        let launcher_dir = self.dir.join(STANDARD_ID);
+        let meta_file = launcher_dir.join(META_FILE);
+        let meta = if meta_file.is_file() {
+            ProfileMeta::load(&meta_file)?
+        } else {
+            ProfileMeta::new(STANDARD_NAME)
+        };
+        Ok(Some(Profile {
+            id: STANDARD_ID.to_owned(),
+            dir: dir.clone(),
+            launcher_dir,
+            meta,
+        }))
+    }
+
     pub fn get(&self, id: &str) -> Result<Profile> {
+        if id == STANDARD_ID {
+            return self
+                .standard()?
+                .ok_or_else(|| Error::ProfileNotFound(id.to_owned()));
+        }
         let dir = self.dir.join(id);
         if !is_valid_id(id) || !dir.join(META_FILE).is_file() {
             return Err(Error::ProfileNotFound(id.to_owned()));
@@ -200,7 +273,13 @@ impl ProfileStore {
     }
 
     /// Mod・セーブ・設定ごとコピーした新しいプロファイルを作る。
+    ///
+    /// 標準プロファイルには使えない。関係のないファイルまで入っているので、代わりに [`crate::import`] で
+    /// 要るものだけを取り込む。
     pub fn duplicate(&self, source: &Profile, new_name: &str) -> Result<Profile> {
+        if source.is_standard() {
+            return Err(Error::StandardProfile);
+        }
         let name = validate_name(new_name)?;
         let mut profile = self.reserve(&name)?;
         // Mod の zip は書き換わらないので、ハードリンクにして容量を食わないようにする
@@ -227,6 +306,7 @@ impl ProfileStore {
             return Err(e);
         }
         profile.meta.share_blueprints = source.meta.share_blueprints;
+        profile.meta.servers = source.meta.servers.clone();
         profile.save_meta()?;
         Ok(profile)
     }
@@ -244,6 +324,9 @@ impl ProfileStore {
 
     /// プロファイルのフォルダを中身（セーブも含む）ごと削除する。元に戻せない。
     pub fn delete(&self, profile: &Profile) -> Result<()> {
+        if profile.is_standard() {
+            return Err(Error::StandardProfile);
+        }
         // 念のため、profiles/ の直下にある本物のプロファイルだけを消す
         let inside_store = profile.dir.parent() == Some(self.dir.as_path());
         if !inside_store || !is_valid_id(&profile.id) || !profile.meta_file().is_file() {
@@ -267,13 +350,9 @@ impl ProfileStore {
                 Ok(()) => {
                     return Ok(Profile {
                         id,
+                        launcher_dir: dir.clone(),
                         dir,
-                        meta: ProfileMeta {
-                            name: name.to_owned(),
-                            created_at: Timestamp::now(),
-                            last_played_at: None,
-                            share_blueprints: true,
-                        },
+                        meta: ProfileMeta::new(name),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -440,12 +519,8 @@ mod tests {
         let fake = Profile {
             id: "important".into(),
             dir: outside.clone(),
-            meta: ProfileMeta {
-                name: "x".into(),
-                created_at: Timestamp::now(),
-                last_played_at: None,
-                share_blueprints: true,
-            },
+            launcher_dir: outside.clone(),
+            meta: ProfileMeta::new("x"),
         };
         assert!(matches!(store.delete(&fake), Err(Error::NotAProfileDir(_))));
         assert!(outside.exists());
@@ -464,6 +539,49 @@ mod tests {
         let list = store.list().unwrap();
         assert_eq!(list.profiles.len(), 1);
         assert_eq!(list.broken.len(), 1);
+    }
+
+    #[test]
+    fn standard_profile_uses_main_data_in_place() {
+        let (tmp, mut store) = store();
+        assert!(
+            store.get(STANDARD_ID).is_err(),
+            "場所が決まるまでは出さない"
+        );
+        let main = tmp.path().join("Factorio");
+        store.set_standard_dir(Some(main.clone()));
+        // プロファイルのフォルダがまだなくても出る
+        assert_eq!(store.list().unwrap().profiles.len(), 1);
+        store.create("A").unwrap();
+        // 似た名前を付けても ID は重ならない
+        assert_eq!(store.create("_standard").unwrap().id, "standard");
+
+        let mut standard = store.list().unwrap().profiles.remove(0);
+        assert!(standard.is_standard());
+        assert_eq!(standard.name(), STANDARD_NAME);
+        assert_eq!(standard.saves_dir(), main.join("saves"));
+        assert!(!store.dir().join(STANDARD_ID).exists(), "まだ何も書かない");
+
+        // ランチャーが覚えておくものは、Factorio のフォルダには書かない
+        store.rename(&mut standard, "いつもの").unwrap();
+        assert!(!main.exists());
+        assert!(standard.backups_dir().starts_with(store.dir()));
+        let list = store.list().unwrap();
+        let names: Vec<_> = list.profiles.iter().map(Profile::name).collect();
+        assert_eq!(names, ["いつもの", "_standard", "A"]);
+        assert_eq!(store.get(STANDARD_ID).unwrap(), standard);
+
+        fs::create_dir_all(standard.saves_dir()).unwrap();
+        assert!(matches!(
+            store.delete(&standard),
+            Err(Error::StandardProfile)
+        ));
+        assert!(matches!(
+            store.duplicate(&standard, "Copy"),
+            Err(Error::StandardProfile)
+        ));
+        assert!(standard.saves_dir().is_dir());
+        assert_eq!(store.list().unwrap().profiles.len(), 3);
     }
 
     #[test]

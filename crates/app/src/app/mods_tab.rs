@@ -158,6 +158,8 @@ impl LauncherApp {
             None => {}
         }
         if open_folder {
+            // 標準プロファイルでは、一度も起動していないとまだない
+            let _ = std::fs::create_dir_all(profile.mods_dir());
             self.open(&profile.mods_dir());
         }
         if check_updates {
@@ -185,6 +187,11 @@ impl LauncherApp {
         &mut self,
         change: impl FnOnce(&mut ProfileMods) -> factorio_launcher_core::Result<Option<String>>,
     ) {
+        if let Some(profile) = self.selected_profile().cloned()
+            && self.refuse_while_running(&profile)
+        {
+            return;
+        }
         let Ok(mods) = &mut self.mods else {
             return;
         };

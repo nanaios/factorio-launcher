@@ -637,10 +637,18 @@ pub fn dropdown<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T
 
 /// Factorio の入力欄。灰色の地で、入力中は明るいクリーム色になる。
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    text_edit(ui, TextEdit::singleline(text), hint, width)
+}
+
+/// 中身を伏せ字で出す入力欄。
+pub fn password_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    text_edit(ui, TextEdit::singleline(text).password(true), hint, width)
+}
+
+fn text_edit(ui: &mut Ui, edit: TextEdit<'_>, hint: &str, width: f32) -> Response {
     let background = ui.painter().add(Shape::Noop);
     let response = ui.add(
-        TextEdit::singleline(text)
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(6, 4)))
+        edit.frame(Frame::NONE.inner_margin(Margin::symmetric(6, 4)))
             .text_color(color::TEXT_ON_LIGHT)
             .hint_text(RichText::new(hint).color(color::HINT_ON_LIGHT))
             .desired_width(width),
@@ -793,6 +801,32 @@ pub fn paint_image_cover(ui: &Ui, texture: &egui::TextureHandle, rect: Rect) {
     let visible = rect.size() / (size * scale);
     let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
     ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+}
+
+/// サーバーの目印。くぼんだ暗い面に、ランプの付いた機器を 3 段重ねて描く。
+pub fn paint_server_icon(ui: &Ui, rect: Rect) {
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, color::DEEP);
+    let height = (rect.height() * 0.62).min(96.0);
+    let rack = Rect::from_center_size(rect.center(), vec2(height * 1.25, height));
+    let unit = height / 3.0;
+    for i in 0..3_u8 {
+        let top = rack.top() + unit * f32::from(i);
+        let bar = Rect::from_min_size(pos2(rack.left(), top), vec2(rack.width(), unit * 0.78))
+            .round_to_pixels(ui.pixels_per_point());
+        painter.add(skin::face(bar, &skin::TAB));
+        let lamp = pos2(bar.left() + bar.height() * 0.55, bar.center().y);
+        painter.circle_filled(lamp, bar.height() * 0.18, color::SUCCESS);
+        let slot = Rect::from_min_max(
+            pos2(bar.center().x, bar.center().y - bar.height() * 0.08),
+            pos2(
+                bar.right() - bar.height() * 0.4,
+                bar.center().y + bar.height() * 0.08,
+            ),
+        );
+        painter.rect_filled(slot, 0.0, color::DEEP);
+    }
 }
 
 /// 画像のない場所に描く、くぼんだ暗い面。

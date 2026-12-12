@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use factorio_launcher_core::{
     Error, GameExit, GameProcess, LaunchContext, LaunchTarget, MainData, Profile, Result,
-    SaveHeader, format,
+    SaveHeader, Server, format,
     import::{self, ImportOptions},
     launch,
     mods::{Installer, Plan, ProfileMods, Wanted, install, plan},
@@ -92,8 +92,26 @@ impl LauncherApp {
                 self.watch_game(&profile, process);
                 self.reload_profiles();
             }
-            Err(e) => self.report(e),
+            Err(e) => {
+                if matches!(e, Error::AlreadyRunning) {
+                    self.attach_running_game();
+                }
+                self.report(e);
+            }
         }
+    }
+
+    /// そのプロファイルで Factorio が動いていれば、Mod を変えられないことを知らせて `true` を返す。
+    /// 標準プロファイルはランチャーの外からも起動されるので、ここで確かめ直す。
+    pub(super) fn refuse_while_running(&mut self, profile: &Profile) -> bool {
+        if self.game.is_none() {
+            self.attach_running_game();
+        }
+        let running = self.is_running(&profile.id);
+        if running {
+            self.show_error("プレイ中は Mod を変更できません".to_owned());
+        }
+        running
     }
 
     /// 終了を裏で待つ。
@@ -136,8 +154,8 @@ impl LauncherApp {
 
     /// 手元の zip を追加する。
     pub(super) fn add_local_mods(&mut self, profile: &Profile, paths: Vec<PathBuf>) {
-        if self.is_running(&profile.id) {
-            return self.show_error("プレイ中は Mod を変更できません".to_owned());
+        if self.refuse_while_running(profile) {
+            return;
         }
         let Ok(mut mods) = self.mods.clone() else {
             return;
@@ -172,8 +190,8 @@ impl LauncherApp {
 
     /// Mod Portal から入れる（入っていれば更新する）。依存関係を調べ、必要なら確認を出す。
     pub(super) fn install_from_portal(&mut self, profile: Profile, names: Vec<String>) {
-        if self.is_running(&profile.id) {
-            return self.show_error("プレイ中は Mod を変更できません".to_owned());
+        if self.refuse_while_running(&profile) {
+            return;
         }
         let Some(factorio) = self.factorio_version() else {
             return self.show_error("Factorio のバージョンが分かりません".to_owned());
@@ -198,8 +216,8 @@ impl LauncherApp {
 
     /// プロファイルの Mod をセーブに合わせる。
     pub(super) fn match_mods_to_save(&mut self, profile: Profile, save: PathBuf) {
-        if self.is_running(&profile.id) {
-            return self.show_error("プレイ中は Mod を変更できません".to_owned());
+        if self.refuse_while_running(&profile) {
+            return;
         }
         let Ok(mods) = self.mods.clone() else {
             return;
@@ -272,6 +290,12 @@ impl LauncherApp {
 
     /// 計画を実行する。
     pub(super) fn run_plan(&mut self, target: PlanTarget, plan: Plan) {
+        // 確認のダイアログを開いている間に起動されているかもしれない
+        if let PlanTarget::Profile(profile) = &target
+            && self.refuse_while_running(profile)
+        {
+            return;
+        }
         let portal = self.portal.clone();
         let cache = self.cache.clone();
         let store = self.store.clone();
@@ -361,6 +385,17 @@ impl LauncherApp {
             let result = store.duplicate(&source, &name);
             Box::new(move |app| app.after_created(result, Tab::Mods))
         });
+    }
+
+    /// サーバーを登録した、Mod のない新しいプロファイルを作る。Mod は、つなぐときに Factorio が合わせる。
+    pub(super) fn create_for_server(&mut self, name: &str, server: &Server) {
+        let result = self.store.create(name).and_then(|mut profile| {
+            let filled = server
+                .copy()
+                .and_then(|server| self.store.add_server(&mut profile, server));
+            or_delete(&self.store, profile, filled)
+        });
+        self.after_created(result, Tab::Saves);
     }
 
     /// 既存の Factorio のデータから、新しいプロファイルを作る。
