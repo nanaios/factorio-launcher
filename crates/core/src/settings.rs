@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Result, error::IoResultExt, fs_util};
 
 /// `launcher.toml` の中身。項目が増えても古いファイルを読めるよう、足りない項目は既定値で埋める。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// 手動で指定した `factorio.exe`。`None` なら自動検出の結果を使う。
@@ -15,6 +15,19 @@ pub struct Settings {
 
     /// 最後に選んでいたプロファイルの ID。
     pub last_profile: Option<String>,
+
+    /// 起動したときに、ランチャーの新しいバージョンがないか確かめる。
+    pub check_updates: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            factorio_exe: None,
+            last_profile: None,
+            check_updates: true,
+        }
+    }
 }
 
 impl Settings {
@@ -58,6 +71,7 @@ mod tests {
         let settings = Settings {
             factorio_exe: Some(PathBuf::from(r"D:\Games\Factorio\bin\x64\factorio.exe")),
             last_profile: Some("vanilla".into()),
+            check_updates: false,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
@@ -71,6 +85,7 @@ mod tests {
         let settings = Settings::load(&path).unwrap();
         assert_eq!(settings.last_profile.as_deref(), Some("a"));
         assert_eq!(settings.factorio_exe, None);
+        assert!(settings.check_updates);
     }
 
     #[test]

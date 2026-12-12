@@ -7,7 +7,8 @@
 //!   profile.toml   名前や作成日時（ProfileMeta）
 //!   mods/          Mod と mod-list.json・mod-settings.dat
 //!   saves/
-//!   config/        起動用の config.ini（M3 で起動のたびに作る）
+//!   config/        起動用の config.ini（起動のたびに [path] を書き直す）
+//!   backups/       セーブのバックアップ
 //! ```
 
 use std::{
@@ -32,7 +33,10 @@ const SKIP_ON_DUPLICATE: &[&str] = &[
     "factorio-current.log",
     "factorio-previous.log",
     "temp",
+    "backups",
 ];
+
+const MODS_DIR: &str = "mods";
 
 /// `profile.toml` の中身。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,9 +45,13 @@ pub struct ProfileMeta {
     pub created_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_played_at: Option<Timestamp>,
-    /// 最後に遊んだセーブのファイル名（`saves/` からの相対）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_save: Option<String>,
+    /// 「マイブループリント」をほかのプロファイルと共有するか。
+    #[serde(default = "default_true")]
+    pub share_blueprints: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// フォルダと結びついたプロファイル。
@@ -61,7 +69,7 @@ impl Profile {
     }
 
     pub fn mods_dir(&self) -> PathBuf {
-        self.dir.join("mods")
+        self.dir.join(MODS_DIR)
     }
 
     pub fn saves_dir(&self) -> PathBuf {
@@ -70,6 +78,15 @@ impl Profile {
 
     pub fn config_dir(&self) -> PathBuf {
         self.dir.join("config")
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.dir.join("backups")
+    }
+
+    /// Factorio が書いたログ。一度も起動していなければない。
+    pub fn log_file(&self) -> PathBuf {
+        self.dir.join("factorio-current.log")
     }
 
     /// `saves/` の中のセーブを新しい順に並べる。
@@ -81,7 +98,7 @@ impl Profile {
         self.dir.join(META_FILE)
     }
 
-    fn save_meta(&self) -> Result<()> {
+    pub(crate) fn save_meta(&self) -> Result<()> {
         let path = self.meta_file();
         let text = toml::to_string_pretty(&self.meta).map_err(|e| Error::Parse {
             path: path.clone(),
@@ -186,17 +203,38 @@ impl ProfileStore {
     pub fn duplicate(&self, source: &Profile, new_name: &str) -> Result<Profile> {
         let name = validate_name(new_name)?;
         let mut profile = self.reserve(&name)?;
-        let copied = fs_util::copy_dir_all(&source.dir, &profile.dir, &|entry| {
-            SKIP_ON_DUPLICATE.contains(&entry)
-        });
+        // Mod の zip は書き換わらないので、ハードリンクにして容量を食わないようにする
+        let source_mods = source.mods_dir();
+        let copied = fs_util::copy_dir_all(
+            &source.dir,
+            &profile.dir,
+            &|entry| SKIP_ON_DUPLICATE.contains(&entry),
+            &|from, to| {
+                let is_mod_zip = from.parent() == Some(&source_mods)
+                    && from
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+                if is_mod_zip {
+                    fs_util::link_or_copy(from, to)
+                } else {
+                    fs_util::copy_file(from, to)
+                }
+            },
+        );
         if let Err(e) = copied {
             // 途中まで作ったフォルダは残さない
             let _ = fs::remove_dir_all(&profile.dir);
             return Err(e);
         }
-        profile.meta.last_save.clone_from(&source.meta.last_save);
+        profile.meta.share_blueprints = source.meta.share_blueprints;
         profile.save_meta()?;
         Ok(profile)
+    }
+
+    /// ブループリントをほかのプロファイルと共有するかどうかを変える。次の起動から効く。
+    pub fn set_share_blueprints(&self, profile: &mut Profile, share: bool) -> Result<()> {
+        profile.meta.share_blueprints = share;
+        profile.save_meta()
     }
 
     pub fn rename(&self, profile: &mut Profile, new_name: &str) -> Result<()> {
@@ -234,7 +272,7 @@ impl ProfileStore {
                             name: name.to_owned(),
                             created_at: Timestamp::now(),
                             last_played_at: None,
-                            last_save: None,
+                            share_blueprints: true,
                         },
                     });
                 }
@@ -351,13 +389,19 @@ mod tests {
         let mut source = store.create("Vanilla").unwrap();
         fs::write(source.saves_dir().join("my-base.zip"), b"save").unwrap();
         fs::write(source.dir.join("factorio-current.log"), b"log").unwrap();
-        source.meta.last_save = Some("my-base.zip".into());
-        source.save_meta().unwrap();
+        fs::create_dir_all(source.backups_dir()).unwrap();
+        fs::write(source.mods_dir().join("flib_0.17.2.zip"), b"mod").unwrap();
+        store.set_share_blueprints(&mut source, false).unwrap();
 
         let copy = store.duplicate(&source, "Vanilla のコピー").unwrap();
         assert_eq!(copy.id, "vanilla-2");
         assert_eq!(copy.name(), "Vanilla のコピー");
-        assert_eq!(copy.meta.last_save.as_deref(), Some("my-base.zip"));
+        assert!(!copy.meta.share_blueprints);
+        assert!(!copy.backups_dir().exists());
+        assert_eq!(
+            fs::read(copy.mods_dir().join("flib_0.17.2.zip")).unwrap(),
+            b"mod"
+        );
         assert_eq!(
             fs::read(copy.saves_dir().join("my-base.zip")).unwrap(),
             b"save"
@@ -400,7 +444,7 @@ mod tests {
                 name: "x".into(),
                 created_at: Timestamp::now(),
                 last_played_at: None,
-                last_save: None,
+                share_blueprints: true,
             },
         };
         assert!(matches!(store.delete(&fake), Err(Error::NotAProfileDir(_))));

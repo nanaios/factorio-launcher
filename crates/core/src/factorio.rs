@@ -87,6 +87,11 @@ impl FactorioInstall {
         }
     }
 
+    /// Steam で配られているビルドか。手動で指定したときも、一緒に入っている DLL で見分ける。
+    pub fn is_steam_build(&self) -> bool {
+        self.source == InstallSource::Steam || self.exe.with_file_name("steam_api64.dll").is_file()
+    }
+
     pub fn has_expansion(&self, name: &str) -> bool {
         self.expansions.iter().any(|e| e == name)
     }
@@ -222,6 +227,25 @@ fn steam_install_dirs() -> Vec<PathBuf> {
         }
     }
     unique
+}
+
+/// Steam Cloud と同期する `player-data.json` の候補（Steam のアカウントごとに 1 つ）。
+///
+/// Steam Cloud が有効だと、Factorio はログイン情報をデータフォルダではなくこちらに書く。
+pub(crate) fn steam_cloud_player_data() -> Vec<PathBuf> {
+    steam_install_dirs()
+        .iter()
+        .filter_map(|steam| std::fs::read_dir(steam.join("userdata")).ok())
+        .flatten()
+        .flatten()
+        .map(|user| {
+            user.path()
+                .join(STEAM_APP_ID)
+                .join("remote")
+                .join(crate::shared::PLAYER_DATA)
+        })
+        .filter(|path| path.is_file())
+        .collect()
 }
 
 /// スタンドアロン版のインストール先の候補。

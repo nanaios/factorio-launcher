@@ -1,0 +1,521 @@
+//! 時間のかかる操作（起動・Mod の追加・取り込み・複製）と、その結果の反映。
+
+use std::path::PathBuf;
+
+use factorio_launcher_core::{
+    Error, GameExit, GameProcess, LaunchContext, LaunchTarget, MainData, Profile, Result,
+    SaveHeader, format,
+    import::{self, ImportOptions},
+    launch,
+    mods::{Installer, Plan, ProfileMods, Wanted, install, plan},
+    portal::Credentials,
+    saves,
+};
+
+use super::{LauncherApp, RunningGame, Tab, dialogs::Dialog};
+use crate::jobs::{Finish, Job, JobHandle};
+
+/// 計画を実行する先。
+#[derive(Clone)]
+pub(super) enum PlanTarget {
+    Profile(Profile),
+    /// 新しいプロファイルを作り、セーブをコピーしてから入れる
+    NewFromSave {
+        name: String,
+        save: PathBuf,
+    },
+}
+
+impl LauncherApp {
+    /// 操作を止めて進み具合を見せながら、別のスレッドで行う。
+    fn run_foreground(
+        &mut self,
+        title: impl Into<String>,
+        work: impl FnOnce(&JobHandle) -> Finish + Send + 'static,
+    ) {
+        self.foreground = Some(Job::spawn(&self.ctx, title, work));
+    }
+
+    /// エラーを見せる。利用者が自分で中止したときは何も出さない。
+    pub(super) fn report(&mut self, error: Error) {
+        if !matches!(error, Error::Cancelled) {
+            self.show_error(error.to_string());
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 起動
+
+    /// 起動する。有効な Mod に問題があれば、先に確かめる（`ignore_problems` で飛ばす）。
+    pub(super) fn play(&mut self, profile: Profile, target: LaunchTarget, ignore_problems: bool) {
+        let Some(install) = self.active_install().cloned() else {
+            return;
+        };
+        if self.game.is_some() {
+            return self.report(Error::AlreadyRunning);
+        }
+        if !ignore_problems {
+            match ProfileMods::load(&profile, Some(&install)) {
+                Ok(mods) => {
+                    let problems: Vec<String> = mods
+                        .enabled_problems()
+                        .iter()
+                        .flat_map(|(m, problems)| {
+                            problems
+                                .iter()
+                                .map(|p| format!("{}: {p}", m.info.title))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    if !problems.is_empty() {
+                        self.dialog = Some(Dialog::PlayAnyway {
+                            profile,
+                            target,
+                            problems,
+                        });
+                        return;
+                    }
+                }
+                Err(e) => return self.report(e),
+            }
+        }
+
+        let mut profile = profile;
+        let ctx = LaunchContext {
+            install: &install,
+            data_dir: &self.data_dir,
+            main: self.main.as_ref(),
+        };
+        match launch::launch(ctx, &mut profile, &target) {
+            Ok(process) => {
+                self.notice = None;
+                self.watch_game(&profile, process);
+                self.reload_profiles();
+            }
+            Err(e) => self.report(e),
+        }
+    }
+
+    /// 終了を裏で待つ。
+    pub(super) fn watch_game(&mut self, profile: &Profile, process: GameProcess) {
+        let id = profile.id.clone();
+        self.game = Some(RunningGame {
+            profile_id: id.clone(),
+            profile_name: profile.name().to_owned(),
+        });
+        let job = Job::spawn(&self.ctx, "プレイ中", move |_| {
+            let exit = process.wait();
+            Box::new(move |app| app.game_exited(&id, &exit))
+        });
+        self.background.push(job);
+    }
+
+    fn game_exited(&mut self, profile_id: &str, exit: &GameExit) {
+        self.game = None;
+        // 遊んでいる間に名前などを変えているかもしれないので、読み直してから書く
+        let result = self
+            .store
+            .get(profile_id)
+            .and_then(|mut profile| launch::after_exit(&self.data_dir, &mut profile));
+        self.reload_profiles();
+        if let Err(e) = result {
+            self.report(e);
+        }
+        if !exit.is_success()
+            && let Some(profile) = self.profiles.iter().find(|p| p.id == profile_id)
+        {
+            self.dialog = Some(Dialog::GameFailed {
+                code: exit.code.unwrap_or_default(),
+                log: profile.log_file(),
+            });
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Mod の追加・更新
+
+    /// 手元の zip を追加する。
+    pub(super) fn add_local_mods(&mut self, profile: &Profile, paths: Vec<PathBuf>) {
+        if self.is_running(&profile.id) {
+            return self.show_error("プレイ中は Mod を変更できません".to_owned());
+        }
+        let Ok(mut mods) = self.mods.clone() else {
+            return;
+        };
+        let cache = self.cache.clone();
+        self.run_foreground("Mod の追加", move |job| {
+            let mut added = Vec::new();
+            let mut errors = Vec::new();
+            let count = paths.len();
+            for (i, path) in paths.iter().enumerate() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                job.report(name, fraction(i as u64, count as u64));
+                match cache.add(path).and_then(|cached| {
+                    mods.add(&cached)?;
+                    Ok(cached)
+                }) {
+                    Ok(cached) => added.push(cached.info.title.clone()),
+                    Err(e) => errors.push(e.to_string()),
+                }
+            }
+            Box::new(move |app| {
+                app.reload_mods();
+                if !added.is_empty() {
+                    app.notice = Some(format!("{} を追加しました", summarize(&added)));
+                }
+                if !errors.is_empty() {
+                    app.show_error(errors.join("\n"));
+                }
+            })
+        });
+    }
+
+    /// Mod Portal から入れる（入っていれば更新する）。依存関係を調べ、必要なら確認を出す。
+    pub(super) fn install_from_portal(&mut self, profile: Profile, names: Vec<String>) {
+        if self.is_running(&profile.id) {
+            return self.show_error("プレイ中は Mod を変更できません".to_owned());
+        }
+        let Some(factorio) = self.factorio_version() else {
+            return self.show_error("Factorio のバージョンが分かりません".to_owned());
+        };
+        let Ok(mods) = self.mods.clone() else {
+            return;
+        };
+        let portal = self.portal.clone();
+        self.run_foreground("依存関係の確認", move |job| {
+            let wanted: Vec<Wanted> = names.into_iter().map(Wanted::latest).collect();
+            let plan = plan::resolve(&wanted, &mods, factorio, |name| {
+                check_cancel(job)?;
+                job.report(format!("{name} を調べています"), None);
+                portal.details(name)
+            });
+            Box::new(move |app| match plan {
+                Ok(plan) => app.confirm_plan(PlanTarget::Profile(profile), plan),
+                Err(e) => app.report(e),
+            })
+        });
+    }
+
+    /// プロファイルの Mod をセーブに合わせる。
+    pub(super) fn match_mods_to_save(&mut self, profile: Profile, save: PathBuf) {
+        if self.is_running(&profile.id) {
+            return self.show_error("プレイ中は Mod を変更できません".to_owned());
+        }
+        let Ok(mods) = self.mods.clone() else {
+            return;
+        };
+        self.plan_for_save(PlanTarget::Profile(profile), mods, save);
+    }
+
+    /// セーブと同じ Mod を入れた、新しいプロファイルを作る。
+    pub(super) fn create_from_save(&mut self, name: String, save: PathBuf) {
+        // まだないフォルダを読んで、Mod が 1 つもない状態から計画を立てる
+        let empty = self.data_dir.root().join("profiles").join(".none");
+        match ProfileMods::load_dir(&empty, self.active_install()) {
+            Ok(mods) => {
+                let target = PlanTarget::NewFromSave {
+                    name,
+                    save: save.clone(),
+                };
+                self.plan_for_save(target, mods, save);
+            }
+            Err(e) => self.report(e),
+        }
+    }
+
+    fn plan_for_save(&mut self, target: PlanTarget, mods: ProfileMods, save: PathBuf) {
+        let Some(factorio) = self.factorio_version() else {
+            return self.show_error("Factorio のバージョンが分かりません".to_owned());
+        };
+        let portal = self.portal.clone();
+        let cache = self.cache.clone();
+        let local: Vec<PathBuf> = self.main.iter().map(MainData::mods_dir).collect();
+        self.run_foreground("セーブの Mod の確認", move |job| {
+            let plan = SaveHeader::read(&save).and_then(|header| {
+                plan::match_save(&header, &mods, factorio, &cache, &local, |name| {
+                    check_cancel(job)?;
+                    job.report(format!("{name} を調べています"), None);
+                    portal.details(name)
+                })
+            });
+            Box::new(move |app| match plan {
+                Ok(plan) => app.confirm_plan(target, plan),
+                Err(e) => app.report(e),
+            })
+        });
+    }
+
+    /// 頼まれたとおりのものだけを入れるならそのまま進め、ほかにも変わるものがあれば確認を出す。
+    fn confirm_plan(&mut self, target: PlanTarget, plan: Plan) {
+        if plan.is_empty() && plan.problems.is_empty() {
+            self.notice = Some("すでに最新のものが入っています".to_owned());
+            return;
+        }
+        let quiet = plan.problems.is_empty() && plan.notes.is_empty();
+        let is_simple = quiet
+            && match target {
+                PlanTarget::Profile(_) => {
+                    plan.recommended.is_empty()
+                        && plan.enable.is_empty()
+                        && plan.enable_only.is_none()
+                        && plan.mods.iter().all(|m| m.required_by.is_none())
+                }
+                // Mod を使っていないセーブなら、確かめることがない
+                PlanTarget::NewFromSave { .. } => plan.mods.is_empty(),
+            };
+        if is_simple {
+            self.run_plan(target, plan);
+        } else {
+            self.dialog = Some(Dialog::ConfirmPlan { target, plan });
+        }
+    }
+
+    /// 計画を実行する。
+    pub(super) fn run_plan(&mut self, target: PlanTarget, plan: Plan) {
+        let portal = self.portal.clone();
+        let cache = self.cache.clone();
+        let store = self.store.clone();
+        let install = self.active_install().cloned();
+        let data_dir = self.data_dir.clone();
+        let main = self.main.clone();
+        self.run_foreground("Mod の導入", move |job| {
+            let credentials = Credentials::find(&data_dir, main.as_ref());
+            let installer = Installer {
+                portal: &portal,
+                cache: &cache,
+                credentials: credentials.as_ref(),
+            };
+            let run = |profile: &Profile| -> Result<()> {
+                let mut mods = ProfileMods::load(profile, install.as_ref())?;
+                installer.run(&plan, &mut mods, &|p| report(job, &p), job.cancel_flag())
+            };
+            match target {
+                PlanTarget::Profile(profile) => {
+                    let result = run(&profile);
+                    let titles: Vec<String> = plan.mods.iter().map(|m| m.title.clone()).collect();
+                    Box::new(move |app| {
+                        app.reload_mods();
+                        match result {
+                            Ok(()) if titles.is_empty() => {
+                                app.notice = Some("Mod の有効/無効を変えました".to_owned());
+                            }
+                            Ok(()) => {
+                                app.notice = Some(format!("{} を入れました", summarize(&titles)));
+                            }
+                            Err(e) => app.report(e),
+                        }
+                    })
+                }
+                PlanTarget::NewFromSave { name, save } => {
+                    let result = store.create(&name).and_then(|profile| {
+                        let filled = saves::copy_into(&save, &profile.saves_dir())
+                            .and_then(|_| run(&profile));
+                        // 途中で失敗したら、中途半端なプロファイルを残さない
+                        or_delete(&store, profile, filled)
+                    });
+                    Box::new(move |app| app.after_created(result, Tab::Mods))
+                }
+            }
+        });
+    }
+
+    /// 選択中のプロファイルの Mod に、新しいバージョンがないか調べる。
+    pub(super) fn check_mod_updates(&mut self, profile: &Profile) {
+        let (Some(factorio), Ok(mods)) = (self.factorio_version(), &self.mods) else {
+            return;
+        };
+        let names: Vec<String> = mods.mods().iter().map(|m| m.info.name.clone()).collect();
+        let portal = self.portal.clone();
+        let id = profile.id.clone();
+        self.run_foreground("Mod の更新の確認", move |_| {
+            let result = portal.latest_releases(&names, factorio);
+            Box::new(move |app| {
+                let (Ok(mods), true) = (&app.mods, app.selected.as_ref() == Some(&id)) else {
+                    return;
+                };
+                match result {
+                    Ok(latest) => {
+                        app.mod_updates = latest
+                            .into_iter()
+                            .map(|(name, release)| (name, release.version))
+                            .filter(|(name, v)| mods.version_of(name).is_some_and(|now| now < *v))
+                            .collect();
+                        app.notice = Some(match app.mod_updates.len() {
+                            0 => "Mod はすべて最新です".to_owned(),
+                            n => format!("{n} 個の Mod に新しいバージョンがあります"),
+                        });
+                    }
+                    Err(e) => app.report(e),
+                }
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // プロファイルとセーブ
+
+    pub(super) fn duplicate_profile(&mut self, source: Profile, name: String) {
+        let store = self.store.clone();
+        self.run_foreground("プロファイルの複製", move |job| {
+            job.report("コピーしています", None);
+            let result = store.duplicate(&source, &name);
+            Box::new(move |app| app.after_created(result, Tab::Mods))
+        });
+    }
+
+    /// 既存の Factorio のデータから、新しいプロファイルを作る。
+    pub(super) fn create_from_main(&mut self, name: String, options: ImportOptions) {
+        let Some(main) = self.main.clone() else {
+            return;
+        };
+        let store = self.store.clone();
+        let cache = self.cache.clone();
+        self.run_foreground("既存のデータの取り込み", move |job| {
+            let mut skipped = Vec::new();
+            let result = store.create(&name).and_then(|profile| {
+                let imported = run_import(job, &main, &profile, &cache, &options);
+                let imported = imported.map(|s| skipped = s);
+                or_delete(&store, profile, imported)
+            });
+            Box::new(move |app| {
+                app.after_created(result, Tab::Mods);
+                app.report_skipped(&skipped);
+            })
+        });
+    }
+
+    /// 既存の Factorio のデータを、今あるプロファイルに足す。
+    pub(super) fn import_into(&mut self, profile: Profile, options: ImportOptions) {
+        let Some(main) = self.main.clone() else {
+            return;
+        };
+        let cache = self.cache.clone();
+        self.run_foreground("既存のデータの取り込み", move |job| {
+            let result = run_import(job, &main, &profile, &cache, &options);
+            Box::new(move |app| {
+                app.reload_contents();
+                match result {
+                    Ok(skipped) => {
+                        app.notice = Some("取り込みました".to_owned());
+                        app.report_skipped(&skipped);
+                    }
+                    Err(e) => app.report(e),
+                }
+            })
+        });
+    }
+
+    fn report_skipped(&mut self, skipped: &[String]) {
+        if !skipped.is_empty() {
+            self.show_error(format!(
+                "読めなかった Mod は取り込んでいません。\n{}",
+                skipped.join("\n")
+            ));
+        }
+    }
+
+    /// 作ったプロファイルを選ぶ。
+    pub(super) fn after_created(&mut self, result: Result<Profile>, tab: Tab) {
+        self.reload_profiles();
+        match result {
+            Ok(profile) => {
+                self.tab = tab;
+                self.select(profile.id.clone());
+                self.notice = Some(format!("「{}」を作りました", profile.name()));
+            }
+            Err(e) => self.report(e),
+        }
+    }
+}
+
+/// 中身を入れるのに失敗したら、作りかけのプロファイルを消す。
+fn or_delete(
+    store: &factorio_launcher_core::ProfileStore,
+    profile: Profile,
+    filled: Result<()>,
+) -> Result<Profile> {
+    match filled {
+        Ok(()) => Ok(profile),
+        Err(e) => {
+            store.delete(&profile)?;
+            Err(e)
+        }
+    }
+}
+
+fn run_import(
+    job: &JobHandle,
+    main: &MainData,
+    profile: &Profile,
+    cache: &factorio_launcher_core::mods::ModCache,
+    options: &ImportOptions,
+) -> Result<Vec<String>> {
+    import::import(
+        main,
+        profile,
+        cache,
+        options,
+        &|done, count| {
+            job.report(
+                format!("{done} / {count}"),
+                fraction(done as u64, count as u64),
+            );
+        },
+        job.cancel_flag(),
+    )
+}
+
+fn check_cancel(job: &JobHandle) -> Result<()> {
+    if job.cancel_flag().load(std::sync::atomic::Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+/// ダウンロードの進み具合。棒は全体の進みを表す。
+fn report(job: &JobHandle, p: &install::Progress) {
+    let current = p.total.and_then(|total| fraction(p.received, total));
+    #[expect(clippy::cast_precision_loss, reason = "表示用なので丸めてよい")]
+    let whole = (p.index as f32 + current.unwrap_or(0.0)) / p.count.max(1) as f32;
+    let size = match p.total {
+        Some(total) => format!(
+            "（{} / {}）",
+            format::file_size(p.received),
+            format::file_size(total)
+        ),
+        None => String::new(),
+    };
+    job.report(
+        format!("{} / {}　{}{size}", p.index + 1, p.count, p.title),
+        Some(whole),
+    );
+}
+
+fn fraction(done: u64, total: u64) -> Option<f32> {
+    #[expect(clippy::cast_precision_loss, reason = "表示用なので丸めてよい")]
+    (total > 0).then(|| done as f32 / total as f32)
+}
+
+/// 「A」「A ほか 2 個」の形にまとめる。
+fn summarize(titles: &[String]) -> String {
+    match titles {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, rest @ ..] => format!("{first} ほか {} 個", rest.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summarize_titles() {
+        let titles: Vec<String> = ["A", "B", "C"].map(str::to_owned).to_vec();
+        assert_eq!(summarize(&titles[..1]), "A");
+        assert_eq!(summarize(&titles), "A ほか 2 個");
+        assert_eq!(fraction(1, 0), None);
+        assert_eq!(fraction(1, 2), Some(0.5));
+    }
+}

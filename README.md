@@ -4,23 +4,33 @@ Factorio の **Mod 構成とセーブデータを「プロファイル」とし�
 Rust + [egui](https://github.com/emilk/egui) 製で、UI は Factorio のゲーム内 GUI に寄せた見た目を目指しています。
 
 > [!NOTE]
-> 開発中です。今できるのは Factorio 本体の検出と、プロファイルの作成・複製・名前の変更・削除、セーブの一覧表示までで、
-> ゲームの起動や Mod の管理はまだできません。進み具合は [docs/DESIGN.md](docs/DESIGN.md) のロードマップを見てください。
+> 開発中です。大事なセーブは別にバックアップしてから使ってください。
+> 仕組みと進み具合は [docs/DESIGN.md](docs/DESIGN.md) にまとめています。
 
-## 予定している機能
+## できること
 
 - プロファイルの作成・複製・削除（例: 「バニラ」「Krastorio 2」「Space Age + QoL」）
-- プロファイルごとに Mod・セーブ・Mod 設定を分けて保存し、そのまま起動
-- 前回のセーブを指定して直接ゲームを開始
-- Mod Portal からの Mod 検索・ダウンロード・依存関係の解決・更新確認
-- 既存の Factorio データ（`%APPDATA%\Factorio`）やセーブファイルからのプロファイル取り込み
-- セーブのサムネイル表示・バックアップ・プロファイル間のコピー
-- Factorio 風の UI（パネルの面取り、オレンジのハイライト、緑の決定ボタンなど）
+- プロファイルごとに Mod・セーブ・Mod 設定を分けて保存し、最後のセーブからそのまま起動
+- Mod の追加・削除・有効/無効の切り替えと、依存関係の問題の表示
+- Mod Portal からの検索・ダウンロード・依存関係の解決・更新の確認
+- 既存の Factorio データ（`%APPDATA%\Factorio`）や、セーブファイルからのプロファイル作成
+- セーブの画面写真の表示・バックアップ・プロファイル間のコピー、Mod をセーブに合わせる
+- Factorio 2.x 風の UI
 
-## 動作環境（予定）
+Mod Portal からのダウンロードには factorio.com のアカウントが必要です。Factorio のゲーム内でログインしておくと、
+ランチャーがその情報を使います（パスワードは扱いません）。
 
-- Windows 10 / 11（最優先。Linux / macOS は後回し）
-- Factorio 2.x（Steam 版・スタンドアロン版）
+プロファイルのデータは `%APPDATA%\factorio-launcher` に置きます。元の `%APPDATA%\Factorio` は読み取るだけで、書き換えません。
+
+## 動作環境
+
+- Windows 10 / 11（Linux / macOS は後回し）
+- Factorio 2.x（Steam 版 2.1 で確認。スタンドアロン版は未確認）
+
+## インストール
+
+[Releases](https://github.com/nanaios/factorio-launcher/releases) の zip を展開して `factorio-launcher.exe` を起動します。
+更新するときは、新しい zip の中身で上書きしてください。
 
 ## ビルド
 

@@ -2,26 +2,47 @@
 //!
 //! 左にプロファイル一覧、右に選んだプロファイルの詳細（Mod / セーブ / 設定のタブ）、
 //! 右下にプレイボタンを置く（CurseForge のインスタンス画面に相当）。
+//!
+//! このファイルは状態と画面の骨組みだけを持ち、中身は下のモジュールに分ける。
 
-use std::path::{Path, PathBuf};
+mod actions;
+mod dialogs;
+mod mods_tab;
+mod portal_view;
+mod profile_tab;
+mod saves_tab;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use eframe::egui::{
-    self, Align, CentralPanel, Frame, Key, Layout, Margin, Panel, RichText, ScrollArea, Sense, Ui,
-    vec2,
+    self, Align, CentralPanel, Frame, Layout, Margin, OpenUrl, Panel, RichText, ScrollArea, Sense,
+    Ui, vec2,
 };
 use factorio_launcher_core::{
-    APP_NAME, DataDir, FactorioInstall, InstallSource, Profile, ProfileStore, SaveFile, Settings,
-    factorio, format, os, paths::DATA_DIR_ENV,
+    APP_NAME, DataDir, FactorioInstall, GameProcess, InstallSource, LaunchTarget, MainData,
+    Profile, ProfileStore, SaveFile, Settings, Version, factorio, format,
+    mods::{ModCache, ProfileMods},
+    os,
+    portal::{Catalog, Portal},
+    update::{self, AppUpdate},
 };
 
 use crate::{
+    images::Images,
+    jobs::Job,
     skin::Backdrop,
     theme::{self, color},
-    widgets::{
-        self, FButton, ProfileItem, TabbedPane, deep_panel, dialog, dialog_body, dialog_buttons,
-        heading, text_field, weak,
-    },
+    widgets::{self, FButton, ProfileItem, TabbedPane, deep_panel, weak},
 };
+
+use dialogs::Dialog;
+use portal_view::PortalView;
+use saves_tab::SavesView;
 
 /// 詳細のタブ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,58 +52,51 @@ enum Tab {
     Settings,
 }
 
-/// 開いているダイアログ。
-enum Dialog {
-    Create {
-        name: String,
-        error: Option<String>,
-        focused: bool,
-    },
-    Duplicate {
-        source: Profile,
-        name: String,
-        error: Option<String>,
-        focused: bool,
-    },
-    Delete {
-        profile: Profile,
-        save_count: usize,
-    },
-    Settings {
-        exe: String,
-        error: Option<String>,
-    },
-    Error(String),
-}
-
-/// ダイアログでの操作の結果。描画が終わってから反映する。
-enum DialogAction {
-    Keep,
-    Close,
-    Create(String),
-    Duplicate(Profile, String),
-    Delete(Profile),
-    SaveSettings(String),
-    /// ダイアログを開いたままフォルダを開く
-    OpenFolder(PathBuf),
+/// 動いている Factorio。終了は裏で待つ。
+struct RunningGame {
+    profile_id: String,
+    profile_name: String,
 }
 
 pub struct LauncherApp {
+    ctx: egui::Context,
     data_dir: DataDir,
     store: ProfileStore,
+    cache: ModCache,
+    portal: Portal,
     settings: Settings,
     /// 設定で手動指定した Factorio（指定がないか、その場所にないときは `None`）
     manual_install: Option<FactorioInstall>,
     /// 自動で見つけた Factorio（手動指定とは別に持ち、設定ダイアログに並べる）
     detected: Vec<FactorioInstall>,
+    /// ランチャーを使わずに遊んでいたときのデータ
+    main: Option<MainData>,
+
     profiles: Vec<Profile>,
     selected: Option<String>,
-    /// 選択中のプロファイルのセーブ一覧（選択を変えたときに読み直す）
+    /// 選択中のプロファイルのセーブ一覧・Mod（選択を変えたときに読み直す）
     saves: Result<Vec<SaveFile>, String>,
+    mods: Result<ProfileMods, String>,
+    /// 選択中のプロファイルの Mod の、Mod Portal にある新しいバージョン
+    mod_updates: HashMap<String, Version>,
+    mod_filter: String,
+    saves_view: SavesView,
     tab: Tab,
     /// 設定タブの名前欄。（プロファイル ID, 入力中の名前）
     rename: Option<(String, String)>,
+
+    images: Images,
+    /// Mod Portal の一覧。一度読んだら閉じても持っておく
+    catalog: Option<Arc<Catalog>>,
+    portal_view: Option<PortalView>,
     dialog: Option<Dialog>,
+    /// 終わるまで操作を止めて、進み具合を見せる処理
+    foreground: Option<Job>,
+    background: Vec<Job>,
+    game: Option<RunningGame>,
+    /// 下の行に出す、直前の操作の結果
+    notice: Option<String>,
+    app_update: Option<AppUpdate>,
 }
 
 impl LauncherApp {
@@ -101,22 +115,43 @@ impl LauncherApp {
             errors.push(e.to_string());
             Settings::default()
         });
+        let portal = Portal::new(data_dir.portal_cache_dir());
 
         let mut app = Self {
+            ctx: cc.egui_ctx.clone(),
             store: ProfileStore::new(data_dir.profiles_dir()),
+            cache: ModCache::new(data_dir.mod_cache_dir()),
+            images: Images::new(&cc.egui_ctx, portal.clone()),
+            portal,
             data_dir,
             manual_install: None,
             detected: Vec::new(),
+            main: None,
             profiles: Vec::new(),
             selected: settings.last_profile.clone(),
             settings,
             saves: Ok(Vec::new()),
+            mods: Err(String::new()),
+            mod_updates: HashMap::new(),
+            mod_filter: String::new(),
+            saves_view: SavesView::default(),
             tab: Tab::Mods,
             rename: None,
+            catalog: None,
+            portal_view: None,
             dialog: None,
+            foreground: None,
+            background: Vec::new(),
+            game: None,
+            notice: None,
+            app_update: None,
         };
         app.detect_factorio();
         app.reload_profiles();
+        app.attach_running_game();
+        if app.settings.check_updates {
+            app.check_app_update(false);
+        }
         if !errors.is_empty() {
             app.dialog = Some(Dialog::Error(errors.join("\n")));
         }
@@ -133,11 +168,17 @@ impl LauncherApp {
             .as_deref()
             .and_then(|exe| FactorioInstall::from_exe(exe, InstallSource::Manual).ok());
         self.detected = factorio::detect_auto();
+        self.main = MainData::locate(self.active_install());
     }
 
     /// 使う Factorio。手動指定が有効ならそれ、なければ最初に見つかったもの。
     fn active_install(&self) -> Option<&FactorioInstall> {
         self.manual_install.as_ref().or(self.detected.first())
+    }
+
+    /// 使う Factorio のバージョン。Mod の対応を調べるのに使う。
+    fn factorio_version(&self) -> Option<Version> {
+        self.active_install()?.version
     }
 
     /// 手動指定したのに、その場所に Factorio がない。
@@ -166,7 +207,13 @@ impl LauncherApp {
         if !still_exists {
             self.selected = self.profiles.first().map(|p| p.id.clone());
         }
+        self.reload_contents();
+    }
+
+    /// 選択中のプロファイルの Mod とセーブを読み直す。
+    fn reload_contents(&mut self) {
         self.reload_saves();
+        self.reload_mods();
     }
 
     fn reload_saves(&mut self) {
@@ -174,6 +221,22 @@ impl LauncherApp {
             Some(profile) => profile.saves().map_err(|e| e.to_string()),
             None => Ok(Vec::new()),
         };
+        let profile = self.selected_profile().cloned();
+        self.saves_view.reload(profile.as_ref());
+    }
+
+    fn reload_mods(&mut self) {
+        self.mods = match self.selected_profile() {
+            Some(profile) => {
+                ProfileMods::load(profile, self.active_install()).map_err(|e| e.to_string())
+            }
+            None => Err(String::new()),
+        };
+        if let Ok(mods) = &self.mods {
+            // 更新したり消したりしたものは、新しいバージョンの知らせを消す
+            self.mod_updates
+                .retain(|name, latest| mods.version_of(name).is_some_and(|v| v < *latest));
+        }
     }
 
     fn selected_profile(&self) -> Option<&Profile> {
@@ -186,7 +249,11 @@ impl LauncherApp {
             return;
         }
         self.selected = Some(id.clone());
-        self.reload_saves();
+        self.mod_updates.clear();
+        self.mod_filter.clear();
+        self.saves_view = SavesView::default();
+        self.notice = None;
+        self.reload_contents();
         self.settings.last_profile = Some(id);
         self.save_settings();
     }
@@ -197,13 +264,63 @@ impl LauncherApp {
         }
     }
 
-    fn show_error(&mut self, message: String) {
+    pub fn show_error(&mut self, message: String) {
         self.dialog = Some(Dialog::Error(message));
     }
 
-    fn open_folder(&mut self, path: &Path) {
-        if let Err(e) = os::open_folder(path) {
+    /// フォルダはエクスプローラーで、ファイルは関連付けられたアプリで開く。
+    fn open(&mut self, path: &Path) {
+        if let Err(e) = os::open(path) {
             self.show_error(e.to_string());
+        }
+    }
+
+    fn open_url(&self, url: String) {
+        self.ctx.open_url(OpenUrl::new_tab(url));
+    }
+
+    /// そのプロファイルで Factorio が動いているか。動いている間は Mod を変えられない
+    /// （終了するときに Factorio が `mod-list.json` を書き直すため）。
+    fn is_running(&self, profile_id: &str) -> bool {
+        self.game
+            .as_ref()
+            .is_some_and(|game| game.profile_id == profile_id)
+    }
+
+    fn poll_jobs(&mut self) {
+        if let Some(finish) = self.foreground.as_ref().and_then(Job::poll) {
+            self.foreground = None;
+            finish(self);
+        }
+        let mut finished = Vec::new();
+        self.background.retain(|job| match job.poll() {
+            Some(finish) => {
+                finished.push(finish);
+                false
+            }
+            None => true,
+        });
+        for finish in finished {
+            finish(self);
+        }
+    }
+
+    /// ウィンドウに落とされた zip を、選択中のプロファイルに追加する。
+    fn accept_dropped_files(&mut self) {
+        let dropped: Vec<PathBuf> = self.ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_owned())
+                .collect()
+        });
+        // ほかの処理やダイアログの途中では受け付けない
+        if dropped.is_empty() || self.foreground.is_some() || self.dialog.is_some() {
+            return;
+        }
+        if let Some(profile) = self.selected_profile().cloned() {
+            self.tab = Tab::Mods;
+            self.add_local_mods(&profile, dropped);
         }
     }
 
@@ -213,15 +330,16 @@ impl LauncherApp {
     fn title_bar(&mut self, ui: &mut Ui) {
         widgets::title_bar(ui, APP_NAME, true, |ui| {
             if ui.add(FButton::new("設定")).clicked() {
-                self.dialog = Some(Dialog::Settings {
-                    exe: self
-                        .settings
-                        .factorio_exe
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                    error: None,
-                });
+                self.open_settings_dialog();
+            }
+            if let Some(update) = &self.app_update {
+                let label = format!("新しいバージョン {}", update.version);
+                let button = ui
+                    .add(FButton::confirm(label))
+                    .on_hover_text("ダウンロードのページを開きます");
+                if button.clicked() {
+                    self.open_url(update.url.clone());
+                }
             }
         });
     }
@@ -245,11 +363,12 @@ impl LauncherApp {
                         });
                     }
                     for profile in &self.profiles {
-                        let detail = match profile.meta.last_played_at {
-                            Some(ts) => format!("最終プレイ {}", format::local_datetime(ts)),
-                            None => {
-                                format!("作成 {}", format::local_datetime(profile.meta.created_at))
-                            }
+                        let detail = if self.is_running(&profile.id) {
+                            "プレイ中".to_owned()
+                        } else if let Some(ts) = profile.meta.last_played_at {
+                            format!("最終プレイ {}", format::local_datetime(ts))
+                        } else {
+                            format!("作成 {}", format::local_datetime(profile.meta.created_at))
                         };
                         let item = ProfileItem {
                             id: &profile.id,
@@ -270,28 +389,17 @@ impl LauncherApp {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.add(FButton::confirm("新規作成")).clicked() {
-                self.dialog = Some(Dialog::Create {
-                    name: String::new(),
-                    error: None,
-                    focused: false,
-                });
+                self.dialog = Some(Dialog::create());
             }
             let selected = self.selected_profile().cloned();
-            if ui
-                .add_enabled(selected.is_some(), FButton::new("複製"))
-                .clicked()
+            // 遊んでいる間は、書き込み途中のセーブをコピーしたり消したりしないようにする
+            let idle = selected.as_ref().is_some_and(|p| !self.is_running(&p.id));
+            if ui.add_enabled(idle, FButton::new("複製")).clicked()
                 && let Some(source) = selected.clone()
             {
-                self.dialog = Some(Dialog::Duplicate {
-                    name: format!("{} のコピー", source.name()),
-                    source,
-                    error: None,
-                    focused: false,
-                });
+                self.dialog = Some(Dialog::duplicate(source));
             }
-            if ui
-                .add_enabled(selected.is_some(), FButton::danger("削除"))
-                .clicked()
+            if ui.add_enabled(idle, FButton::danger("削除")).clicked()
                 && let Some(profile) = selected
             {
                 let save_count = profile.saves().map(|s| s.len()).unwrap_or(0);
@@ -347,12 +455,16 @@ impl LauncherApp {
                     (Tab::Settings, "設定"),
                 ],
             );
-            // 外でセーブが増えていることがあるので、タブを開くたびに読み直す
-            if tab_changed && self.tab == Tab::Saves {
-                self.reload_saves();
+            // 外でファイルが変わっていることがあるので、タブを開くたびに読み直す
+            if tab_changed {
+                match self.tab {
+                    Tab::Mods => self.reload_mods(),
+                    Tab::Saves => self.reload_saves(),
+                    Tab::Settings => {}
+                }
             }
             pane.content(ui, |ui| match self.tab {
-                Tab::Mods => self.mods_tab(ui),
+                Tab::Mods => self.mods_tab(ui, &profile),
                 Tab::Saves => self.saves_tab(ui, &profile),
                 Tab::Settings => self.profile_settings_tab(ui, &profile),
             });
@@ -371,159 +483,63 @@ impl LauncherApp {
                 ));
                 ui.add_space(12.0);
                 if ui.add(FButton::confirm("新規作成").forward()).clicked() {
-                    self.dialog = Some(Dialog::Create {
-                        name: String::new(),
-                        error: None,
-                        focused: false,
-                    });
+                    self.dialog = Some(Dialog::create());
+                }
+                if self.main.is_some() {
+                    ui.add_space(4.0);
+                    if ui
+                        .add(FButton::new("今の Factorio から取り込む"))
+                        .clicked()
+                    {
+                        self.open_import_dialog(None);
+                    }
                 }
             });
         });
-    }
-
-    fn mods_tab(&self, ui: &mut Ui) {
-        heading(ui, "組み込み Mod");
-        match self.active_install() {
-            Some(install) => {
-                egui::Grid::new("builtin_mods")
-                    .num_columns(3)
-                    .spacing(vec2(24.0, 6.0))
-                    .show(ui, |ui| {
-                        builtin_mod_row(ui, "base", "本体", true);
-                        for name in factorio::EXPANSION_MODS {
-                            builtin_mod_row(ui, name, "拡張", install.has_expansion(name));
-                        }
-                    });
-            }
-            None => {
-                ui.label(weak("Factorio が見つからないため表示できません"));
-            }
-        }
-        ui.add_space(12.0);
-        heading(ui, "Mod");
-        ui.label(weak(
-            "Mod の追加・有効/無効の切り替え・Mod Portal からのダウンロードは今後のバージョンで対応します。",
-        ));
-    }
-
-    fn saves_tab(&mut self, ui: &mut Ui, profile: &Profile) {
-        let mut reload = false;
-        let mut open = false;
-        ui.horizontal(|ui| {
-            heading(ui, "セーブ");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                open = ui.add(FButton::new("フォルダを開く")).clicked();
-                reload = ui.add(FButton::new("再読み込み")).clicked();
-            });
-        });
-        ui.add_space(8.0);
-        match &self.saves {
-            Err(e) => {
-                ui.colored_label(color::ERROR, e);
-            }
-            Ok(saves) if saves.is_empty() => {
-                ui.label(weak(
-                    "セーブはまだありません。このプロファイルで遊ぶと、ここにセーブが並びます。",
-                ));
-            }
-            Ok(saves) => {
-                // くぼみの縁が下の面の余白に収まるよう、高さを少し残す
-                let height = (ui.available_height() - 4.0).max(60.0);
-                deep_panel(ui, Backdrop::Shallow, 8, |ui| {
-                    ScrollArea::vertical()
-                        .max_height(height - 16.0)
-                        .auto_shrink(false)
-                        .show(ui, |ui| {
-                            egui::Grid::new("saves")
-                                .num_columns(3)
-                                .spacing(vec2(24.0, 6.0))
-                                .striped(true)
-                                .show(ui, |ui| {
-                                    ui.label(weak("名前"));
-                                    ui.label(weak("更新日時"));
-                                    ui.label(weak("サイズ"));
-                                    ui.end_row();
-                                    for save in saves {
-                                        ui.label(&save.name);
-                                        ui.label(
-                                            save.modified
-                                                .map(format::local_datetime)
-                                                .unwrap_or_default(),
-                                        );
-                                        ui.label(format::file_size(save.size));
-                                        ui.end_row();
-                                    }
-                                });
-                        });
-                });
-            }
-        }
-        if open {
-            self.open_folder(&profile.saves_dir());
-        }
-        if reload {
-            self.reload_saves();
-        }
-    }
-
-    fn profile_settings_tab(&mut self, ui: &mut Ui, profile: &Profile) {
-        if self.rename.as_ref().is_none_or(|(id, _)| id != &profile.id) {
-            self.rename = Some((profile.id.clone(), profile.name().to_owned()));
-        }
-        let mut rename_to = None;
-
-        heading(ui, "名前");
-        if let Some((_, name)) = &mut self.rename {
-            ui.horizontal(|ui| {
-                let edit = text_field(ui, name, "", 320.0);
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let changed = name.trim() != profile.name();
-                if (ui.add_enabled(changed, FButton::new("変更")).clicked() || enter) && changed {
-                    rename_to = Some(name.clone());
-                }
-            });
-        }
-
-        ui.add_space(12.0);
-        heading(ui, "フォルダ");
-        ui.label(weak(profile.dir.display().to_string()));
-        let open = ui.add(FButton::new("フォルダを開く")).clicked();
-
-        if let Some(new_name) = rename_to {
-            let mut renamed = profile.clone();
-            match self.store.rename(&mut renamed, &new_name) {
-                Ok(()) => self.reload_profiles(),
-                Err(e) => self.show_error(e.to_string()),
-            }
-            self.rename = None;
-        }
-        if open {
-            self.open_folder(&profile.dir);
-        }
     }
 
     /// 下の行。Factorio のダイアログの下の行と同じく、つまみの縦縞の右に決定（プレイ）ボタンを置く。
     fn bottom_bar(&mut self, ui: &mut Ui) {
         let height = 40.0;
+        let profile = self.selected_profile().cloned();
+        let latest_save = self.saves.as_ref().ok().and_then(|s| s.first()).cloned();
+        let ready = profile.is_some() && self.active_install().is_some() && self.game.is_none();
+        let mut target = None;
+
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled(
-                    false,
-                    FButton::confirm("プレイ")
-                        .forward()
-                        .large()
-                        .min_size(vec2(220.0, height)),
-                )
-                .on_disabled_hover_text("ゲームの起動は次のマイルストーン（M3）で対応します");
+                let label = if self.game.is_some() {
+                    "プレイ中"
+                } else {
+                    "プレイ"
+                };
+                let play = FButton::confirm(label)
+                    .forward()
+                    .large()
+                    .min_size(vec2(220.0, height));
+                let hint = match &latest_save {
+                    Some(save) => format!("最後のセーブ「{}」から始めます", save.name),
+                    None => "メインメニューから始めます".to_owned(),
+                };
+                if ui.add_enabled(ready, play).on_hover_text(hint).clicked() {
+                    target = Some(match &latest_save {
+                        Some(save) => LaunchTarget::Save(save.path.clone()),
+                        None => LaunchTarget::MainMenu,
+                    });
+                }
+                if latest_save.is_some() {
+                    let menu = FButton::new("メニューから").min_size(vec2(120.0, height));
+                    if ui
+                        .add_enabled(ready, menu)
+                        .on_hover_text("セーブを読み込まずに、メインメニューから始めます")
+                        .clicked()
+                    {
+                        target = Some(LaunchTarget::MainMenu);
+                    }
+                }
 
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    // 使う Factorio の詳細は設定ダイアログに出す。ここには遊べない理由だけを出す
-                    if self.active_install().is_none() {
-                        ui.colored_label(
-                            color::WARNING,
-                            "Factorio が見つかりません。右上の「設定」で場所を指定してください",
-                        );
-                    }
+                    self.status_text(ui, latest_save.as_ref());
                     let width = ui.available_width();
                     if width > 8.0 {
                         widgets::drag_filler(ui, vec2(width, height), true);
@@ -531,309 +547,68 @@ impl LauncherApp {
                 });
             });
         });
-    }
 
-    /// 設定ダイアログに出す、いま使っている Factorio。
-    fn factorio_status(&self, ui: &mut Ui) {
-        match self.active_install() {
-            Some(install) => {
-                ui.label(
-                    RichText::new(format!("使用中: Factorio {}", install.summary()))
-                        .color(color::HEADING),
-                );
-                ui.label(weak(install.exe.display().to_string()).small());
-            }
-            None => {
-                ui.colored_label(color::WARNING, "Factorio が見つかりません");
-            }
-        }
-        if self.manual_exe_missing() {
-            ui.colored_label(
-                color::WARNING,
-                RichText::new(
-                    "指定した factorio.exe が見つからないため、自動で見つけたものを使っています",
-                )
-                .small(),
-            );
+        if let (Some(target), Some(profile)) = (target, profile) {
+            self.play(profile, target, false);
         }
     }
 
-    // -----------------------------------------------------------------------
-    // ダイアログ
-
-    fn show_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut current) = self.dialog.take() else {
+    /// 下の行の左側。遊べない理由、直前の操作の結果、続きから始めるセーブの順に、1 つだけ出す。
+    fn status_text(&self, ui: &mut Ui, latest_save: Option<&SaveFile>) {
+        let text = if self.active_install().is_none() {
+            RichText::new("Factorio が見つかりません。右上の「設定」で場所を指定してください")
+                .color(color::WARNING)
+        } else if let Some(game) = &self.game {
+            RichText::new(format!("「{}」をプレイ中", game.profile_name)).color(color::SUCCESS)
+        } else if let Some(notice) = &self.notice {
+            RichText::new(notice).color(color::HEADING)
+        } else if let Some(save) = latest_save {
+            weak(format!("続きから: {}", save.name))
+        } else {
             return;
         };
-        let action = match &mut current {
-            Dialog::Create {
-                name,
-                error,
-                focused,
-            } => name_dialog(
-                ctx,
-                ("新しいプロファイル", "作成"),
-                name,
-                error.as_deref(),
-                focused,
-                DialogAction::Create,
-            ),
-            Dialog::Duplicate {
-                source,
-                name,
-                error,
-                focused,
-            } => name_dialog(
-                ctx,
-                ("プロファイルの複製", "複製"),
-                name,
-                error.as_deref(),
-                focused,
-                |name| DialogAction::Duplicate(source.clone(), name),
-            ),
-            Dialog::Delete {
-                profile,
-                save_count,
-            } => delete_dialog(ctx, profile, *save_count),
-            Dialog::Settings { exe, error } => self.settings_dialog(ctx, exe, error.as_deref()),
-            Dialog::Error(message) => error_dialog(ctx, message),
-        };
+        // 長いセーブ名でボタンが押し出されないよう、縦縞のぶんを残して切る
+        let width = (ui.available_width() - 24.0).max(0.0);
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.add(egui::Label::new(text).truncate());
+        });
+    }
 
-        match action {
-            DialogAction::Keep => self.dialog = Some(current),
-            DialogAction::Close => {}
-            DialogAction::OpenFolder(path) => {
-                self.dialog = Some(current);
-                self.open_folder(&path);
-            }
-            DialogAction::Create(name) => match self.store.create(&name) {
-                Ok(profile) => self.after_created(profile),
-                Err(e) => {
-                    if let Dialog::Create { error, .. } = &mut current {
-                        *error = Some(e.to_string());
-                    }
-                    self.dialog = Some(current);
+    fn check_app_update(&mut self, tell_if_latest: bool) {
+        let job = Job::spawn(&self.ctx, "更新の確認", move |_| {
+            let result = update::check();
+            Box::new(move |app| match result {
+                Ok(Some(update)) => app.app_update = Some(update),
+                Ok(None) if tell_if_latest => {
+                    app.notice = Some("ランチャーは最新です".to_owned());
                 }
-            },
-            DialogAction::Duplicate(source, name) => match self.store.duplicate(&source, &name) {
-                Ok(profile) => self.after_created(profile),
-                Err(e) => {
-                    if let Dialog::Duplicate { error, .. } = &mut current {
-                        *error = Some(e.to_string());
-                    }
-                    self.dialog = Some(current);
-                }
-            },
-            DialogAction::Delete(profile) => {
-                if let Err(e) = self.store.delete(&profile) {
-                    self.show_error(e.to_string());
-                }
-                self.reload_profiles();
-            }
-            DialogAction::SaveSettings(exe) => {
-                let exe = exe.trim().trim_matches('"');
-                let validated = if exe.is_empty() {
-                    Ok(None)
-                } else {
-                    FactorioInstall::from_exe(exe.as_ref(), InstallSource::Manual)
-                        .map(|install| Some(install.exe))
-                };
-                match validated {
-                    Ok(path) => {
-                        self.settings.factorio_exe = path;
-                        self.save_settings();
-                        self.detect_factorio();
-                    }
-                    Err(e) => {
-                        if let Dialog::Settings { error, .. } = &mut current {
-                            *error = Some(e.to_string());
-                        }
-                        self.dialog = Some(current);
-                    }
-                }
-            }
+                Err(e) if tell_if_latest => app.show_error(e.to_string()),
+                // 起動したときの確認は、オフラインでも邪魔をしない
+                Ok(None) | Err(_) => {}
+            })
+        });
+        self.background.push(job);
+    }
+
+    /// ランチャーだけを開き直したとき、動いたままの Factorio を見つける。
+    fn attach_running_game(&mut self) {
+        let found = self
+            .profiles
+            .iter()
+            .find_map(|p| Some((p.clone(), GameProcess::attach(p)?)));
+        if let Some((profile, process)) = found {
+            self.watch_game(&profile, process);
         }
     }
-
-    fn after_created(&mut self, profile: Profile) {
-        self.reload_profiles();
-        self.tab = Tab::Mods;
-        self.select(profile.id);
-    }
-
-    fn settings_dialog(
-        &self,
-        ctx: &egui::Context,
-        exe: &mut String,
-        error: Option<&str>,
-    ) -> DialogAction {
-        let mut open_data_dir = false;
-        let ((closed, saved), close) = dialog(ctx, "settings", "設定", 560.0, |ui| {
-            dialog_body(ui, |ui| {
-                heading(ui, "Factorio 本体");
-                self.factorio_status(ui);
-                ui.add_space(6.0);
-                ui.label(weak("factorio.exe の場所。空欄なら自動で探します。"));
-                text_field(
-                    ui,
-                    exe,
-                    r"例: D:\Games\Factorio\bin\x64\factorio.exe",
-                    f32::INFINITY,
-                );
-                if let Some(error) = error {
-                    ui.colored_label(color::ERROR, error);
-                }
-
-                let detected = &self.detected;
-                ui.add_space(4.0);
-                if detected.is_empty() {
-                    ui.label(weak("自動では見つかりませんでした"));
-                } else {
-                    ui.label(weak("見つかった Factorio:"));
-                    for install in detected {
-                        ui.horizontal(|ui| {
-                            if ui.add(FButton::new("使う")).clicked() {
-                                *exe = install.exe.display().to_string();
-                            }
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.label(install.summary());
-                                ui.label(weak(install.exe.display().to_string()).small());
-                            });
-                        });
-                    }
-                }
-
-                ui.add_space(12.0);
-                heading(ui, "データフォルダ");
-                ui.label(weak("プロファイルと Mod のキャッシュを置く場所です。"));
-                ui.horizontal(|ui| {
-                    ui.label(self.data_dir.root().display().to_string());
-                    open_data_dir = ui.add(FButton::new("開く")).clicked();
-                });
-                if self.data_dir.is_overridden() {
-                    ui.colored_label(
-                        color::WARNING,
-                        RichText::new(format!("環境変数 {DATA_DIR_ENV} で場所を変えています"))
-                            .small(),
-                    );
-                }
-            });
-            dialog_buttons(
-                ui,
-                Some(FButton::danger("閉じる")),
-                FButton::confirm("保存"),
-            )
-        });
-        if open_data_dir {
-            DialogAction::OpenFolder(self.data_dir.root().to_owned())
-        } else if saved {
-            DialogAction::SaveSettings(exe.clone())
-        } else {
-            close_or_keep(closed || close)
-        }
-    }
-}
-
-fn close_or_keep(close: bool) -> DialogAction {
-    if close {
-        DialogAction::Close
-    } else {
-        DialogAction::Keep
-    }
-}
-
-/// 組み込み Mod の表の 1 行（Grid の中で使う）。
-fn builtin_mod_row(ui: &mut Ui, name: &str, kind: &str, installed: bool) {
-    let (text, text_color) = if installed {
-        ("導入済み", color::SUCCESS)
-    } else {
-        ("未導入", color::TEXT_WEAK)
-    };
-    ui.label(name);
-    ui.label(weak(kind));
-    ui.colored_label(text_color, text);
-    ui.end_row();
-}
-
-/// 名前を入力するダイアログ（作成・複製）。決定されたら `on_submit` で結果を作る。
-fn name_dialog(
-    ctx: &egui::Context,
-    (title, confirm): (&str, &str),
-    name: &mut String,
-    error: Option<&str>,
-    focused: &mut bool,
-    on_submit: impl FnOnce(String) -> DialogAction,
-) -> DialogAction {
-    let ((cancelled, submitted), close) = dialog(ctx, "name", title, 420.0, |ui| {
-        let enter = dialog_body(ui, |ui| {
-            ui.label("名前");
-            let edit = text_field(ui, name, "例: Krastorio 2", f32::INFINITY);
-            if !*focused {
-                edit.request_focus();
-                *focused = true;
-            }
-            if let Some(error) = error {
-                ui.colored_label(color::ERROR, error);
-            }
-            edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-        });
-        let (cancelled, submitted) = dialog_buttons(
-            ui,
-            Some(FButton::danger("キャンセル")),
-            FButton::confirm(confirm),
-        );
-        (cancelled, submitted || enter)
-    });
-    if submitted {
-        on_submit(name.clone())
-    } else {
-        close_or_keep(cancelled || close)
-    }
-}
-
-fn delete_dialog(ctx: &egui::Context, profile: &Profile, save_count: usize) -> DialogAction {
-    let ((cancelled, confirmed), close) =
-        dialog(ctx, "delete", "プロファイルの削除", 440.0, |ui| {
-            dialog_body(ui, |ui| {
-                ui.label(format!("「{}」を削除しますか？", profile.name()));
-                ui.add_space(4.0);
-                let saves = if save_count == 0 {
-                    "Mod や設定を含め".to_owned()
-                } else {
-                    format!("セーブ {save_count} 個を含め")
-                };
-                ui.colored_label(
-                    color::WARNING,
-                    format!("{saves}、フォルダごと削除します。元に戻せません。"),
-                );
-                ui.label(weak(profile.dir.display().to_string()).small());
-            });
-            dialog_buttons(
-                ui,
-                Some(FButton::new("キャンセル")),
-                FButton::danger("削除する"),
-            )
-        });
-    if confirmed {
-        DialogAction::Delete(profile.clone())
-    } else {
-        close_or_keep(cancelled || close)
-    }
-}
-
-fn error_dialog(ctx: &egui::Context, message: &str) -> DialogAction {
-    let ((_, ok), close) = dialog(ctx, "error", "エラー", 440.0, |ui| {
-        dialog_body(ui, |ui| {
-            ui.colored_label(color::ERROR, message);
-        });
-        dialog_buttons(ui, None, FButton::new("OK"))
-    });
-    close_or_keep(ok || close)
 }
 
 impl eframe::App for LauncherApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.poll_jobs();
+        self.images.poll();
+        self.accept_dropped_files();
+
         // ウィンドウ全体を Factorio のウィンドウの地にする。パネルは地を塗らずに上に重ねる。
         // くぼんだパネルの縁は外側 4 ポイントに描くので、パネルの余白はどこも 4 以上にする
         widgets::paint_window(ui, ui.max_rect());
@@ -875,6 +650,14 @@ impl eframe::App for LauncherApp {
             }))
             .show(ui, |ui| self.details(ui));
 
-        self.show_dialog(ui.ctx());
+        // 後に出したものほど手前になる
+        let ctx = ui.ctx().clone();
+        self.show_portal(&ctx);
+        self.show_dialog(&ctx);
+        self.show_progress(&ctx);
+        // 進み具合の表示がないまま長く待つことはないが、念のためときどき見る
+        if self.foreground.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
     }
 }

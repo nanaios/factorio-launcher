@@ -32,6 +32,43 @@ pub enum Error {
 
     #[error("{} に Factorio が見つかりません", .0.display())]
     FactorioNotFound(PathBuf),
+
+    #[error("Factorio がすでに起動しています。終了してからもう一度試してください")]
+    AlreadyRunning,
+
+    #[error("セーブ {} が見つかりません", .0.display())]
+    SaveNotFound(PathBuf),
+
+    #[error("{} は Factorio の Mod として読めません: {message}", path.display())]
+    InvalidMod { path: PathBuf, message: String },
+
+    #[error("「{0}」はファイル名として使えません")]
+    InvalidFileName(String),
+
+    #[error("{what} に失敗しました: {message}")]
+    Network { what: String, message: String },
+
+    #[error("Mod Portal に「{0}」が見つかりません")]
+    ModNotFound(String),
+
+    #[error(
+        "Mod Portal のログイン情報が見つかりません。Factorio を起動して、ゲーム内の Mod 画面で factorio.com のアカウントにログインしてください"
+    )]
+    NoCredentials,
+
+    #[error(
+        "Mod Portal がダウンロードを受け付けませんでした。Factorio のゲーム内でログインし直してください"
+    )]
+    LoginRejected,
+
+    #[error("ダウンロードした {0} が壊れています（SHA-1 が一致しません）")]
+    ChecksumMismatch(String),
+
+    #[error("中止しました")]
+    Cancelled,
+
+    #[error("{} をごみ箱に移せませんでした: {message}", path.display())]
+    Trash { path: PathBuf, message: String },
 }
 
 /// core の `Result`。

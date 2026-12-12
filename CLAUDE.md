@@ -42,6 +42,14 @@ cargo test --workspace
   `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming` にリダイレクトされる（読み取りは本物が見える）。
   ランチャーや Factorio を Claude から起動して書き込み結果を確かめると、実際とは違う場所を見ることになる。
   実機での確認は `explorer.exe <exe>` で起動するか、利用者に起動してもらう
+- Steam 版の Factorio を直接起動するときは、環境変数 `SteamAppId=427520` を渡す（`core/src/launch.rs`）。
+  渡さないと Steam が引数の確認画面を出し、後から勝手に起動することがある。手で試すときも付ける
+- 本物の Factorio やセーブを使って確かめるときは、`FACTORIO_LAUNCHER_DATA_DIR` を一時フォルダに向ける。
+  `%APPDATA%\Factorio` からは読み取るだけにする（取り込み・`shared/` の処理もそうなっている）
+- Mod Portal のトークンは URL に入る。エラー・ログ・テストの出力に URL を出さない
+- 通信やファイルのコピーなど時間のかかる処理は、`app/src/jobs.rs` の `Job` で別のスレッドに出す
+- アイコンを変えるときは `crates/app/examples/make_icon.rs` を直して
+  `cargo run -p factorio-launcher --example make_icon` で作り直す
 - `main` への push と PR で CI（fmt / clippy / test / build、Windows）が走る
 - `v*` タグの push で `release.yml` が Windows 版の zip を GitHub Release に上げる。タグを打つ前に `Cargo.toml` の
   `workspace.package.version` を上げる

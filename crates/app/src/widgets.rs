@@ -2,11 +2,9 @@
 //!
 //! 質感は `skin.rs` の面で描く。egui の標準部品の見た目は使わない。
 
-use std::sync::Arc;
-
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Frame, Galley, Id, InnerResponse, Layout, Margin, Pos2,
-    Rect, Response, RichText, Role, Sense, Shape, TextEdit, TextStyle, TextWrapMode, Ui, Vec2,
+    self, Align, Align2, Color32, FontId, Frame, Id, InnerResponse, Layout, Margin, Pos2, Rect,
+    Response, RichText, Role, Sense, Shape, Stroke, TextEdit, TextStyle, TextWrapMode, Ui, Vec2,
     ViewportCommand, Widget, WidgetInfo, WidgetText, emath::GuiRounding as _, layers::ShapeIdx,
     pos2, vec2,
 };
@@ -87,6 +85,22 @@ fn frame_panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<
     inner
 }
 
+/// 場所を左右に分ける。返した 2 つの `Ui` は、それぞれ上から下に並べる。
+pub fn split(ui: &mut Ui, size: Vec2, right_width: f32, gap: f32) -> [Ui; 2] {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let middle = rect.right() - right_width;
+    let left = rect.with_max_x(middle - gap);
+    let right = rect.with_min_x(middle);
+    [("left", left), ("right", right)].map(|(id, rect)| {
+        ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(id)
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::Min)),
+        )
+    })
+}
+
 // ---------------------------------------------------------------------------
 // 文字
 
@@ -135,7 +149,11 @@ pub struct FButton {
     shape: ButtonShape,
     min_size: Vec2,
     text_style: TextStyle,
+    selected: bool,
 }
+
+/// [`FButton::small`] の高さ。
+pub const SMALL_BUTTON_HEIGHT: f32 = 24.0;
 
 impl FButton {
     pub fn new(text: impl Into<WidgetText>) -> Self {
@@ -145,6 +163,7 @@ impl FButton {
             shape: ButtonShape::Rect,
             min_size: vec2(80.0, 28.0),
             text_style: TextStyle::Button,
+            selected: false,
         }
     }
 
@@ -162,6 +181,20 @@ impl FButton {
             skin: &skin::RED_BUTTON,
             ..Self::new(text)
         }
+    }
+
+    /// リストの行の中に置く、小さなボタンにする。
+    pub fn small(self) -> Self {
+        Self {
+            min_size: vec2(0.0, SMALL_BUTTON_HEIGHT),
+            text_style: TextStyle::Small,
+            ..self
+        }
+    }
+
+    /// 切り替えボタンの選ばれているほう。押されたままの見た目にする。
+    pub fn selected(self, selected: bool) -> Self {
+        Self { selected, ..self }
     }
 
     /// ダイアログの左下に置く、左向きの矢印の大きなボタンにする。
@@ -208,10 +241,14 @@ impl Widget for FButton {
             f32::INFINITY,
             self.text_style,
         );
-        let height = self.min_size.y.max(ui.spacing().interact_size.y);
+        let height = self.min_size.y;
         // 矢印の先の幅。Factorio では高さ 32 に対して 6
         let tip = if is_dialog { height * 6.0 / 32.0 } else { 0.0 };
-        let padding = ui.spacing().button_padding.x;
+        let padding = if height < 28.0 {
+            8.0
+        } else {
+            ui.spacing().button_padding.x
+        };
         let width = (galley.size().x + 2.0 * padding + tip).max(self.min_size.x);
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), galley.text()));
@@ -220,7 +257,7 @@ impl Widget for FButton {
             let ppp = ui.pixels_per_point();
             let rect = rect.round_to_pixels(ppp);
             let enabled = ui.is_enabled();
-            let pressed = enabled && response.is_pointer_button_down_on();
+            let pressed = enabled && (self.selected || response.is_pointer_button_down_on());
             // キーボード（Tab キー）でフォーカスしたときもホバーと同じ見た目にして、場所が分かるようにする
             let hovered = enabled && (response.hovered() || response.has_focus());
             let face = if !enabled {
@@ -469,6 +506,133 @@ fn tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
 }
 
 // ---------------------------------------------------------------------------
+// チェックボックスと進み具合の棒
+
+/// チェックボックスの四角の大きさ。
+pub const CHECKBOX_SIZE: f32 = 20.0;
+
+/// チェックボックスの四角だけを描く。
+pub fn paint_checkbox(ui: &Ui, rect: Rect, checked: bool, hovered: bool, enabled: bool) {
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    let (face, mark) = if !enabled {
+        (&skin::GRAY_BUTTON.disabled, color::BUTTON_TEXT_DISABLED)
+    } else if hovered {
+        (&skin::GRAY_BUTTON.hovered, color::TEXT_ON_LIGHT)
+    } else {
+        (&skin::GRAY_BUTTON.normal, color::TEXT_ON_LIGHT)
+    };
+    let painter = ui.painter();
+    painter.add(skin::glow(rect, skin::DIRT, skin::GLOW_WIDTH));
+    painter.add(skin::face(rect, face));
+    if checked {
+        let at = |x: f32, y: f32| rect.min + vec2(rect.width() * x, rect.height() * y);
+        painter.line(
+            vec![at(0.22, 0.50), at(0.42, 0.72), at(0.78, 0.26)],
+            Stroke::new(2.5, mark),
+        );
+    }
+}
+
+/// 説明の付いたチェックボックス。押すと切り替わる。
+pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
+    let galley = WidgetText::from(label).into_galley(
+        ui,
+        Some(TextWrapMode::Truncate),
+        ui.available_width() - CHECKBOX_SIZE - 8.0,
+        TextStyle::Body,
+    );
+    let size = vec2(
+        CHECKBOX_SIZE + 8.0 + galley.size().x,
+        galley.size().y.max(CHECKBOX_SIZE + 4.0),
+    );
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *checked, label));
+    if ui.is_rect_visible(rect) {
+        let enabled = ui.is_enabled();
+        let hovered = enabled && (response.hovered() || response.has_focus());
+        let square = Rect::from_center_size(
+            pos2(rect.left() + CHECKBOX_SIZE / 2.0, rect.center().y),
+            Vec2::splat(CHECKBOX_SIZE),
+        );
+        paint_checkbox(ui, square, *checked, hovered, enabled);
+        let text_color = if enabled {
+            color::TEXT
+        } else {
+            color::TEXT_WEAK
+        };
+        let pos = pos2(
+            square.right() + 8.0,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(
+            pos.round_to_pixels(ui.pixels_per_point()),
+            galley,
+            text_color,
+        );
+    }
+    response
+}
+
+/// 進み具合の棒。`fraction` が分からないときは、光の帯を左右に動かす。
+pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    let painter = ui.painter();
+    painter.add(skin::inset(rect, color::DEEP, Backdrop::Shallow));
+    let filled = match fraction {
+        Some(f) => Rect::from_min_size(
+            rect.min,
+            vec2(rect.width() * f.clamp(0.0, 1.0), rect.height()),
+        ),
+        None => {
+            ui.ctx().request_repaint();
+            let t = ui.input(|i| i.time);
+            let width = rect.width() * 0.25;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "表示の位置なので丸めてよい"
+            )]
+            let phase = ((t * 1.5).sin() * 0.5 + 0.5) as f32;
+            let left = rect.left() + (rect.width() - width) * phase;
+            Rect::from_min_size(pos2(left, rect.top()), vec2(width, rect.height()))
+        }
+    };
+    if filled.width() >= 1.0 {
+        painter.rect_filled(filled, 0.0, color::SUCCESS.gamma_multiply(0.8));
+    }
+    painter.add(skin::inset_shadow(rect));
+}
+
+/// 選択肢を 1 つ選ぶボタン。押すと下に一覧が開く。選び直したら `true` を返す。
+pub fn dropdown<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) -> bool {
+    let label = options
+        .iter()
+        .find(|(value, _)| value == current)
+        .map_or("", |(_, label)| label);
+    let button = ui.add(FButton::new(format!("{label}  ▼")));
+    let mut changed = false;
+    egui::Popup::menu(&button)
+        .frame(Frame::NONE.fill(color::FRAME).inner_margin(4))
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.set_width(button.rect.width().max(160.0));
+            for &(value, label) in options {
+                let row = list_row(ui, 28.0, value == *current, label);
+                row.text(ui, label, TextStyle::Body, vec2(8.0, 4.0), 0.0);
+                if row.response.clicked() {
+                    *current = value;
+                    changed = true;
+                }
+            }
+        });
+    changed
+}
+
+// ---------------------------------------------------------------------------
 // 入力欄
 
 /// Factorio の入力欄。灰色の地で、入力中は明るいクリーム色になる。
@@ -533,6 +697,117 @@ pub fn paint_profile_icon(ui: &Ui, rect: Rect, name: &str, fill: Color32) {
     painter.text(center, Align2::CENTER_CENTER, &letter, font, color::TEXT);
 }
 
+/// リストの 1 行。地だけを描き、中身は呼び出した側で重ねる。
+pub struct ListRow {
+    pub rect: Rect,
+    pub response: Response,
+    /// オレンジの地になっている（上の文字は黒にする）
+    pub highlighted: bool,
+}
+
+/// リストの 1 行の場所を取って地を描く。`label` は読み上げ用。
+pub fn list_row(ui: &mut Ui, height: f32, selected: bool, label: &str) -> ListRow {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::ListItem, ui.is_enabled(), selected, label));
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    // 行の中のボタンに乗っている間も、行をホバーの見た目にしておく
+    let hovered = ui.is_enabled() && (response.contains_pointer() || response.has_focus());
+    let face: &Face = match (selected, hovered) {
+        (true, true) => &skin::LIST_ITEM_SELECTED_HOVERED,
+        (true, false) => &skin::LIST_ITEM_SELECTED,
+        (false, true) => &skin::LIST_ITEM_HOVERED,
+        (false, false) => &skin::LIST_ITEM,
+    };
+    if ui.is_rect_visible(rect) {
+        ui.painter().add(skin::face(rect, face));
+    }
+    ListRow {
+        rect,
+        response,
+        highlighted: selected || hovered,
+    }
+}
+
+impl ListRow {
+    /// 主な文字の色。
+    pub fn text_color(&self) -> Color32 {
+        if self.highlighted {
+            color::TEXT_ON_LIGHT
+        } else {
+            color::TEXT
+        }
+    }
+
+    /// 補足の文字の色。
+    pub fn weak_color(&self) -> Color32 {
+        if self.highlighted {
+            color::TEXT_ON_ORANGE_WEAK
+        } else {
+            color::TEXT_WEAK
+        }
+    }
+
+    /// 行の左上から `offset` の位置に 1 行の文字を描く。右に `right` だけ空ける。文字の右端を返す。
+    pub fn text(
+        &self,
+        ui: &Ui,
+        text: impl Into<RichText>,
+        style: TextStyle,
+        offset: Vec2,
+        right: f32,
+    ) -> f32 {
+        let pos = self.rect.min + offset;
+        let width = (self.rect.right() - right - pos.x - 6.0).max(10.0);
+        let galley = WidgetText::from(text.into()).into_galley(
+            ui,
+            Some(TextWrapMode::Truncate),
+            width,
+            style,
+        );
+        let end = pos.x + galley.size().x;
+        if ui.is_rect_visible(self.rect) {
+            ui.painter().galley(pos, galley, self.text_color());
+        }
+        end
+    }
+
+    /// 行の右端から、縦の中央にそろえて部品を並べる。
+    pub fn right<R>(&self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(self.response.id)
+                .max_rect(self.rect.shrink2(vec2(8.0, 0.0)))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        row.spacing_mut().item_spacing.x = 6.0;
+        add(&mut row)
+    }
+}
+
+/// 画像を、縦横比を保って `rect` いっぱいに描く（はみ出す部分は切る）。
+pub fn paint_image_cover(ui: &Ui, texture: &egui::TextureHandle, rect: Rect) {
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    let size = texture.resolution_vec2();
+    let scale = (rect.width() / size.x).max(rect.height() / size.y);
+    let visible = rect.size() / (size * scale);
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
+    ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+}
+
+/// 画像のない場所に描く、くぼんだ暗い面。
+pub fn paint_image_placeholder(ui: &Ui, rect: Rect, text: &str) {
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    ui.painter().rect_filled(rect, 0.0, color::DEEP);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        TextStyle::Small.resolve(ui.style()),
+        color::TEXT_WEAK,
+    );
+}
+
 /// プロファイル一覧の 1 行（Factorio のリストの項目）。
 #[must_use = "ui.add(...) で配置する"]
 pub struct ProfileItem<'a> {
@@ -545,47 +820,18 @@ pub struct ProfileItem<'a> {
 impl Widget for ProfileItem<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let height = 52.0;
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-        response.widget_info(|| {
-            WidgetInfo::selected(Role::ListItem, ui.is_enabled(), self.selected, self.name)
-        });
-        if !ui.is_rect_visible(rect) {
-            return response;
+        let row = list_row(ui, height, self.selected, self.name);
+        if ui.is_rect_visible(row.rect) {
+            let icon =
+                Rect::from_min_size(row.rect.min + vec2(10.0, 10.0), Vec2::splat(height - 20.0));
+            paint_profile_icon(ui, icon, self.name, icon_color(self.id));
+            let left = height;
+            row.text(ui, self.name, theme::heading2_style(), vec2(left, 7.0), 0.0);
+            let detail = RichText::new(&self.detail).color(row.weak_color());
+            row.text(ui, detail, TextStyle::Small, vec2(left, 28.0), 0.0);
         }
-
-        let rect = rect.round_to_pixels(ui.pixels_per_point());
-        let hovered = response.hovered() || response.has_focus();
-        let face: &Face = match (self.selected, hovered) {
-            (true, true) => &skin::LIST_ITEM_SELECTED_HOVERED,
-            (true, false) => &skin::LIST_ITEM_SELECTED,
-            (false, true) => &skin::LIST_ITEM_HOVERED,
-            (false, false) => &skin::LIST_ITEM,
-        };
-        ui.painter().add(skin::face(rect, face));
-
-        let icon = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(height - 20.0));
-        paint_profile_icon(ui, icon, self.name, icon_color(self.id));
-
-        let (title_color, detail_color) = if self.selected || hovered {
-            (color::TEXT_ON_LIGHT, color::TEXT_ON_ORANGE_WEAK)
-        } else {
-            (color::TEXT, color::TEXT_WEAK)
-        };
-        let text_left = icon.right() + 10.0;
-        let text_width = (rect.right() - text_left - 6.0).max(10.0);
-        let title = one_line(ui, self.name, theme::heading2_style(), text_width);
-        let detail = one_line(ui, &self.detail, TextStyle::Small, text_width);
-        let painter = ui.painter();
-        painter.galley(pos2(text_left, rect.top() + 7.0), title, title_color);
-        painter.galley(pos2(text_left, rect.top() + 28.0), detail, detail_color);
-        response
+        row.response
     }
-}
-
-/// 1 行に収め、はみ出したら「…」で切る。
-fn one_line(ui: &Ui, text: &str, style: TextStyle, width: f32) -> Arc<Galley> {
-    WidgetText::from(text).into_galley(ui, Some(TextWrapMode::Truncate), width, style)
 }
 
 // ---------------------------------------------------------------------------

@@ -19,6 +19,8 @@ const DATA_DIR_NAME: &str = "factorio-launcher";
 /// <root>\
 ///   launcher.toml
 ///   cache\mods\
+///   cache\portal\
+///   shared\
 ///   profiles\<id>\
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +79,16 @@ impl DataDir {
     /// Mod の zip を共有で置くフォルダ。
     pub fn mod_cache_dir(&self) -> PathBuf {
         self.root.join("cache").join("mods")
+    }
+
+    /// プロファイルの間で共有するファイル（ログイン情報・ブループリント）を置くフォルダ。
+    pub fn shared_dir(&self) -> PathBuf {
+        self.root.join("shared")
+    }
+
+    /// Mod Portal の一覧のキャッシュを置くフォルダ。
+    pub fn portal_cache_dir(&self) -> PathBuf {
+        self.root.join("cache").join("portal")
     }
 
     /// 必要なフォルダを作る。
