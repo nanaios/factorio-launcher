@@ -50,6 +50,8 @@ fn main() -> eframe::Result {
 ///
 /// OpenGL が候補にあると、使わなくても wgpu が準備用の隠しウィンドウを作る。このウィンドウはメッセージに答えないので、
 /// 終わってよいかを聞いてから閉じるもの（インストーラーでの更新など）が、ランチャーを閉じられなくなる。
+/// wgpu 31 では直っている（gfx-rs/wgpu#10505）ので、eframe がそれを使うようになったら、この関数ごと外せる。
+///
 /// DirectX 12 は Windows 10 以降に必ずあり、対応する GPU がなくてもソフトウェアで描ける。
 fn wgpu_options() -> WgpuConfiguration {
     let mut options = WgpuConfiguration::default();
