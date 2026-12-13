@@ -37,7 +37,7 @@ impl PlayEntry {
 }
 
 impl Profile {
-    /// セーブとサーバーを合わせて、最後に遊んだ順に並べる。先頭が「続きから」の始まる先になる。
+    /// セーブとサーバーを合わせて、最後に遊んだ順に並べる。先頭が「プレイ」で始まる先になる。
     pub fn play_entries(&self) -> Result<Vec<PlayEntry>> {
         let mut entries: Vec<PlayEntry> = self.saves()?.into_iter().map(PlayEntry::Save).collect();
         entries.extend(self.meta.servers.iter().cloned().map(PlayEntry::Server));

@@ -54,21 +54,19 @@ pub enum Problem {
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Problem::FactorioVersion(v) => {
-                write!(f, "Factorio {}.{} 用の Mod です", v.major, v.minor)
-            }
-            Problem::Missing { name, req: None } => write!(f, "{name} が必要です"),
+            Problem::FactorioVersion(v) => write!(f, "Factorio {}.{} 用", v.major, v.minor),
+            Problem::Missing { name, req: None } => write!(f, "{name} がない"),
             Problem::Missing {
                 name,
                 req: Some(req),
-            } => write!(f, "{name} {req} が必要です"),
-            Problem::Disabled { name } => write!(f, "{name} が無効になっています"),
+            } => write!(f, "{name} {req} がない"),
+            Problem::Disabled { name } => write!(f, "{name} が無効"),
             Problem::WrongVersion {
                 name,
                 req,
                 installed,
-            } => write!(f, "{name} {req} が必要です（入っているのは {installed}）"),
-            Problem::Incompatible { name } => write!(f, "{name} とは一緒に使えません"),
+            } => write!(f, "{name} {installed}（{req} が必要）"),
+            Problem::Incompatible { name } => write!(f, "{name} と併用不可"),
         }
     }
 }
@@ -80,7 +78,7 @@ pub struct ProfileMods {
     list: ModList,
     /// 題名順。同じ Mod の複数のバージョンがあるときは、使われるものだけ。
     mods: Vec<InstalledMod>,
-    /// 読めなかった zip の説明
+    /// 読めなかった zip の名前と理由
     broken: Vec<String>,
     factorio: Option<Version>,
     /// 組み込み Mod の名前（`base` と、入っている拡張）
@@ -138,7 +136,7 @@ impl ProfileMods {
                             is_dir,
                         });
                 }
-                Err(e) => self.broken.push(e.to_string()),
+                Err(e) => self.broken.push(broken_text(&path, &e)),
             }
         }
         self.mods = found
@@ -166,7 +164,7 @@ impl ProfileMods {
         &self.mods
     }
 
-    /// 読めなかった zip の説明。
+    /// 読めなかった zip の名前と理由。
     pub fn broken(&self) -> &[String] {
         &self.broken
     }
@@ -242,13 +240,32 @@ impl ProfileMods {
 
     /// 有効にする Mod を `names` と、その必須の依存先だけにする（`base` は常に有効）。
     pub fn enable_only(&mut self, names: &HashSet<String>) -> Result<()> {
+        self.list_only(names);
+        self.save()
+    }
+
+    /// [`ProfileMods::enable_only`] で切り替わる Mod の名前。（有効になるもの, 無効になるもの）
+    pub fn enable_only_changes(&self, names: &HashSet<String>) -> (Vec<String>, Vec<String>) {
+        let mut after = self.clone();
+        after.list_only(names);
+        let (mut on, mut off) = (Vec::new(), Vec::new());
+        for name in self.mods.iter().map(|m| &m.info.name).chain(&self.builtins) {
+            match (self.list.is_enabled(name), after.list.is_enabled(name)) {
+                (false, true) => on.push(name.clone()),
+                (true, false) => off.push(name.clone()),
+                _ => {}
+            }
+        }
+        (on, off)
+    }
+
+    fn list_only(&mut self, names: &HashSet<String>) {
         let mods = self.mods.iter().map(|m| &m.info.name);
         for name in mods.chain(&self.builtins) {
             let enabled = name == "base" || names.contains(name);
             self.list.set_enabled(name, enabled);
         }
         self.enable_dependencies(names.iter().cloned().collect());
-        self.save()
     }
 
     /// キャッシュの Mod をプロファイルに入れて有効にする。同じ Mod の別のバージョンは取り除く。
@@ -376,6 +393,15 @@ impl ProfileMods {
     }
 }
 
+/// 読めなかった zip を 1 行で表す。場所はどれも同じ `mods/` なので、ファイル名だけにする。
+fn broken_text(path: &Path, error: &Error) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match error {
+        Error::InvalidMod { message, .. } => format!("{name}: {message}"),
+        other => other.to_string(),
+    }
+}
+
 /// フォルダの直下にあるもの。フォルダがなければ空。
 fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(dir) {
@@ -499,17 +525,17 @@ mod tests {
         assert_eq!(
             texts(&mods, "top"),
             [
-                "lib >= 2.0.0 が必要です（入っているのは 1.0.0）",
-                "nothing >= 1.0.0 が必要です",
-                "space-age が必要です",
-                "rival とは一緒に使えません",
+                "lib 1.0.0（>= 2.0.0 が必要）",
+                "nothing >= 1.0.0 がない",
+                "space-age がない",
+                "rival と併用不可",
             ]
         );
         assert_eq!(
             texts(&mods, "opt"),
             [
-                "lib < 1.0.0 が必要です（入っているのは 1.0.0）",
-                "base > 3.0.0 が必要です（入っているのは 2.1.25）",
+                "lib 1.0.0（< 1.0.0 が必要）",
+                "base 2.1.25（> 3.0.0 が必要）",
             ]
         );
 
@@ -565,7 +591,7 @@ mod tests {
 
         let mut mods = s.mods();
         assert_eq!(mods.version_of("a"), Some(Version::new(1, 10, 0)));
-        assert_eq!(mods.broken().len(), 1);
+        assert_eq!(mods.broken(), ["broken_1.0.0.zip: zip として開けません"]);
         assert!(mods.get("dev").unwrap().is_dir);
         assert!(mods.remove("dev").is_err(), "フォルダの Mod は消さない");
 
@@ -584,7 +610,15 @@ mod tests {
         s.add(&mut mods, "lib", "1.0.0", &[]);
         s.add(&mut mods, "a", "1.0.0", &["lib"]);
         s.add(&mut mods, "b", "1.0.0", &[]);
-        mods.enable_only(&HashSet::from(["a".to_owned()])).unwrap();
+        mods.set_enabled("lib", false).unwrap();
+        let names = HashSet::from(["a".to_owned()]);
+        // 先に調べるだけでは変わらない
+        let (on, off) = mods.enable_only_changes(&names);
+        assert_eq!(on, ["lib"]);
+        assert_eq!(off, ["b", "quality"]);
+        assert!(mods.is_enabled("b"));
+
+        mods.enable_only(&names).unwrap();
         assert!(mods.is_enabled("a") && mods.is_enabled("base"));
         assert!(mods.is_enabled("lib"), "依存先は残す");
         assert!(!mods.is_enabled("b") && !mods.is_enabled("quality"));

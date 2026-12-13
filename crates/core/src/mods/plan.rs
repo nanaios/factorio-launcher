@@ -63,8 +63,6 @@ pub struct Plan {
     pub problems: Vec<String>,
     /// 頼まれた Mod が勧めている、まだ入っていない Mod
     pub recommended: Vec<String>,
-    /// 問題ではないが、知らせておくこと
-    pub notes: Vec<String>,
     /// これだけを有効にする（セーブに合わせるとき）
     pub enable_only: Option<HashSet<String>>,
 }
@@ -384,13 +382,6 @@ pub fn match_save(
             .map(|(name, _)| Wanted::latest(name))
             .collect();
         let mut plan = resolve(&wanted, mods, factorio, fetch)?;
-        let (save_major, save_minor) = save.version.major_minor();
-        let (major, minor) = factorio.major_minor();
-        if save.mod_count() > 0 {
-            plan.notes.push(format!(
-                "Factorio {save_major}.{save_minor} のセーブなので、Mod は {major}.{minor} 用の新しいものにします"
-            ));
-        }
         plan.enable_only = Some(names);
         return Ok(plan);
     }
@@ -766,14 +757,12 @@ mod tests {
             ]
         );
         assert!(plan.enable_only.unwrap().contains("same"));
-        assert!(plan.notes.is_empty());
 
         // 2.0 のセーブでは、2.1 で使える新しいものを選ぶ
         save.version = v("2.0.69");
         save.mods = vec![("base".into(), v("2.0.69")), ("newer2".into(), v("0.1.0"))];
         let plan = match_save(&save, &mods, FACTORIO, &cache, &[], fetcher(entries)).unwrap();
         assert_eq!(summary(&plan), ["newer2 1.0.0"]);
-        assert_eq!(plan.notes.len(), 1);
         assert_eq!(plan.enable_only.unwrap().len(), 2);
     }
 }

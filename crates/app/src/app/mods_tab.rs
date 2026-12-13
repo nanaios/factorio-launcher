@@ -1,6 +1,8 @@
 //! 「Mod」タブ。入っている Mod の一覧と、有効/無効の切り替え・追加・更新・削除。
 
-use eframe::egui::{Align, Color32, Layout, Rect, RichText, ScrollArea, TextStyle, Ui, Vec2, vec2};
+use eframe::egui::{
+    Align, Color32, Layout, Rect, RichText, ScrollArea, Sense, TextStyle, Ui, Vec2, vec2,
+};
 use factorio_launcher_core::{
     Profile,
     factorio::EXPANSION_MODS,
@@ -8,11 +10,12 @@ use factorio_launcher_core::{
     mods::{InstalledMod, ProfileMods},
 };
 
-use super::{Dialog, LauncherApp};
+use super::{LauncherApp, actions::CHECK_MODS};
 use crate::{
+    icons::Icon,
     skin::Backdrop,
     theme::{self, color},
-    widgets::{self, CHECKBOX_SIZE, FButton, ListRow, deep_panel, list_row, text_field, weak},
+    widgets::{self, CHECKBOX_SIZE, FButton, ListRow, deep_panel, list_row, search_field, weak},
 };
 
 /// Mod の一覧の行の高さ。
@@ -25,13 +28,14 @@ const WARNING_ON_ORANGE: Color32 = Color32::from_rgb(0x8a, 0x14, 0x00);
 enum RowAction {
     Toggle(String, bool),
     Update(String),
-    Remove { name: String, title: String },
+    Remove(String),
 }
 
 impl LauncherApp {
     pub(super) fn mods_tab(&mut self, ui: &mut Ui, profile: &Profile) {
         let running = self.is_running(&profile.id);
         let can_browse = !running && self.active_install().is_some();
+        let checking = self.is_working(CHECK_MODS);
         let mods = match &self.mods {
             Ok(mods) => mods,
             Err(e) => {
@@ -48,34 +52,27 @@ impl LauncherApp {
         let mut check_updates = false;
         let mut update_all = false;
         ui.horizontal(|ui| {
-            text_field(ui, &mut self.mod_filter, "絞り込み", 150.0);
-            ui.label(weak(format!("{enabled_count} / {count} 個が有効")));
+            search_field(ui, &mut self.mod_filter, "Mod の絞り込み", 170.0);
+            ui.label(weak(format!("{enabled_count} / {count}")));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 browse = ui
                     .add_enabled(can_browse, FButton::confirm("Mod を探す"))
-                    .on_hover_text("Mod Portal から探して追加します")
                     .clicked();
-                pick_files = ui
-                    .add_enabled(!running, FButton::new("zip を追加"))
-                    .on_hover_text("手元の zip を追加します。ウィンドウに落としても追加できます")
-                    .clicked();
-                if self.mod_updates.is_empty() {
-                    check_updates = ui
-                        .add_enabled(count > 0, FButton::new("更新を確認"))
-                        .clicked();
-                } else {
+                let pick = FButton::new("zip").with_icon(Icon::Add);
+                pick_files = ui.add_enabled(!running, pick).clicked();
+                if !self.mod_updates.is_empty() {
                     let label = format!("すべて更新（{}）", self.mod_updates.len());
                     update_all = ui.add_enabled(!running, FButton::confirm(label)).clicked();
+                } else if checking {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                    widgets::paint_spinner(ui, rect.expand(6.0));
+                } else {
+                    let check = FButton::icon(Icon::Refresh, "更新を確認");
+                    check_updates = ui.add_enabled(count > 0, check).clicked();
                 }
             });
         });
         ui.add_space(8.0);
-        if running {
-            ui.colored_label(
-                color::WARNING,
-                "プレイ中は変更できません。終了してから変えてください",
-            );
-        }
         for broken in mods.broken() {
             ui.colored_label(color::WARNING, broken);
         }
@@ -101,6 +98,10 @@ impl LauncherApp {
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    // 遊んでいる間は変えられないので、ホバーしても光らせない
+                    if running {
+                        ui.disable();
+                    }
                     if filter.is_empty() {
                         for name in std::iter::once("base").chain(EXPANSION_MODS) {
                             builtin_row(ui, mods, name, running, &mut action);
@@ -110,12 +111,9 @@ impl LauncherApp {
                         self.mod_row(ui, mods, m, running, &mut action);
                     }
                     if count == 0 {
-                        ui.add_space(12.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(weak(
-                                "Mod はまだありません。「Mod を探す」か「zip を追加」で追加してください",
-                            ));
-                        });
+                        let size = vec2(ui.available_width(), 160.0);
+                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        widgets::paint_empty(ui, rect, Icon::Mod);
                     }
                 });
         });
@@ -136,7 +134,7 @@ impl LauncherApp {
                 set_all = Some(false);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                open_folder = ui.add(FButton::new("フォルダを開く")).clicked();
+                open_folder = ui.add(FButton::icon(Icon::Folder, "フォルダ")).clicked();
             });
         });
 
@@ -152,9 +150,7 @@ impl LauncherApp {
             Some(RowAction::Update(name)) => {
                 self.install_from_portal(profile.clone(), vec![name]);
             }
-            Some(RowAction::Remove { name, title }) => {
-                self.dialog = Some(Dialog::RemoveMod { name, title });
-            }
+            Some(RowAction::Remove(name)) => self.remove_mod(profile, &name),
             None => {}
         }
         if open_folder {
@@ -182,7 +178,7 @@ impl LauncherApp {
         }
     }
 
-    /// 選択中のプロファイルの Mod を変え、結果を下の行に出す。
+    /// 選択中のプロファイルの Mod を変え、知らせることがあれば出す。
     pub(super) fn change_mods(
         &mut self,
         change: impl FnOnce(&mut ProfileMods) -> factorio_launcher_core::Result<Option<String>>,
@@ -196,7 +192,40 @@ impl LauncherApp {
             return;
         };
         match change(mods) {
-            Ok(notice) => self.notice = notice,
+            Ok(Some(text)) => self.notify(text),
+            Ok(None) => {}
+            Err(e) => self.show_error(e.to_string()),
+        }
+    }
+
+    /// プロファイルから外す。確認は出さず、元に戻せるようにする。
+    fn remove_mod(&mut self, profile: &Profile, name: &str) {
+        if self.refuse_while_running(profile) {
+            return;
+        }
+        let Ok(mods) = &mut self.mods else {
+            return;
+        };
+        let Some(removed) = mods.get(name).cloned() else {
+            return;
+        };
+        // ゲーム内で入れた Mod はキャッシュにないので、外す前に入れておく
+        let result = self.cache.add(&removed.path).and_then(|cached| {
+            mods.remove(name)?;
+            Ok(cached)
+        });
+        match result {
+            Ok(cached) => {
+                // 残しておくと、「すべて更新」で入れ直してしまう
+                self.mod_updates.remove(name);
+                self.notify_removed(removed.info.title.clone(), move |app| {
+                    app.change_mods(|mods| {
+                        mods.add(&cached)?;
+                        mods.set_enabled(&removed.info.name, removed.enabled)?;
+                        Ok(None)
+                    });
+                });
+            }
             Err(e) => self.show_error(e.to_string()),
         }
     }
@@ -219,19 +248,18 @@ impl LauncherApp {
         // 右端のボタン。先に並べて、文字に使える幅を決める
         let latest = self.mod_updates.get(&info.name);
         let buttons_left = row.right(ui, |ui| {
-            let remove = ui.add_enabled(!running && !m.is_dir, FButton::danger("削除").small());
-            if remove.clicked() {
-                *action = Some(RowAction::Remove {
-                    name: info.name.clone(),
-                    title: info.title.clone(),
-                });
+            let mut left = ui.max_rect().right();
+            // 外すボタンは、行に乗っている間だけ出す
+            if row.highlighted && !m.is_dir {
+                let remove = ui.add(FButton::icon(Icon::Trash, "外す").small().red());
+                if remove.clicked() {
+                    *action = Some(RowAction::Remove(info.name.clone()));
+                }
+                left = remove.rect.left();
             }
-            let mut left = remove.rect.left();
             if let Some(latest) = latest {
-                let update = ui.add_enabled(
-                    !running,
-                    FButton::confirm(format!("{latest} に更新")).small(),
-                );
+                let update = FButton::confirm(latest.to_string()).with_icon(Icon::Update);
+                let update = ui.add_enabled(!running, update.small());
                 if update.clicked() {
                     *action = Some(RowAction::Update(info.name.clone()));
                 }
@@ -282,7 +310,8 @@ impl LauncherApp {
         row.text(ui, detail, TextStyle::Small, vec2(left, 24.0), right);
 
         let mut tooltip = info.description.trim().to_owned();
-        if !problems.is_empty() {
+        // 1 つなら行に収まるので、繰り返さない
+        if problems.len() > 1 {
             tooltip = format!("{}\n\n{tooltip}", problems.join("\n"));
         }
         let response = if tooltip.trim().is_empty() {
@@ -323,10 +352,10 @@ fn builtin_row(
     let left = CHECKBOX_SIZE + 22.0;
     let end = row.text(ui, title, theme::heading2_style(), vec2(left, 5.0), 0.0);
     let version = mods.factorio().map(|v| v.to_string()).unwrap_or_default();
-    let detail = RichText::new(format!("{version}　組み込み")).color(row.weak_color());
+    let version = RichText::new(version).color(row.weak_color());
     row.text(
         ui,
-        detail,
+        version,
         TextStyle::Small,
         vec2(end - row.rect.left() + 8.0, 8.0),
         0.0,

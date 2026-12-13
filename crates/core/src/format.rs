@@ -13,6 +13,35 @@ fn datetime_in(ts: Timestamp, tz: TimeZone) -> String {
         .to_string()
 }
 
+/// 今からどれくらい前かを `3 時間前` の形にする。1 週間より前は `12月5日`、年が違えば `2025年12月5日`。
+pub fn relative_time(ts: Timestamp) -> String {
+    relative_in(ts, Timestamp::now(), TimeZone::system())
+}
+
+fn relative_in(ts: Timestamp, now: Timestamp, tz: TimeZone) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+    let seconds = now.as_second() - ts.as_second();
+    match seconds {
+        // 時計のずれで少し先の日時になっていることもある
+        ..MINUTE => "たった今".to_owned(),
+        MINUTE..HOUR => format!("{} 分前", seconds / MINUTE),
+        HOUR..DAY => format!("{} 時間前", seconds / HOUR),
+        _ if seconds < 7 * DAY => format!("{} 日前", seconds / DAY),
+        _ => {
+            let date = ts.to_zoned_datetime(tz.clone());
+            let same_year = date.year() == now.to_zoned_datetime(tz).year();
+            let format = if same_year {
+                "%-m月%-d日"
+            } else {
+                "%Y年%-m月%-d日"
+            };
+            date.strftime(format).to_string()
+        }
+    }
+}
+
 /// ファイルサイズを `12.3 MB` の形にする（1 KB = 1024 バイト）。
 pub fn file_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
@@ -67,6 +96,29 @@ mod tests {
         let ts: Timestamp = "2026-12-12T06:30:00Z".parse().unwrap();
         let tz = TimeZone::get("Asia/Tokyo").unwrap();
         assert_eq!(datetime_in(ts, tz), "2026-12-12 15:30");
+    }
+
+    #[test]
+    fn relative_times() {
+        let at = |text: &str| -> Timestamp { text.parse().unwrap() };
+        let now = at("2026-12-12T06:30:00Z");
+        for (ts, text) in [
+            ("2026-12-12T06:31:00Z", "たった今"),
+            ("2026-12-12T06:29:01Z", "たった今"),
+            ("2026-12-12T06:29:00Z", "1 分前"),
+            ("2026-12-12T05:30:01Z", "59 分前"),
+            ("2026-12-12T05:30:00Z", "1 時間前"),
+            ("2026-12-11T06:30:01Z", "23 時間前"),
+            ("2026-12-11T06:30:00Z", "1 日前"),
+            ("2026-12-05T06:30:01Z", "6 日前"),
+            ("2026-12-05T06:30:00Z", "12月5日"),
+            // 日付は手元の時刻で数える（日本では年が明けている）
+            ("2025-12-31T15:00:00Z", "1月1日"),
+            ("2025-12-31T14:59:59Z", "2025年12月31日"),
+        ] {
+            let tz = TimeZone::get("Asia/Tokyo").unwrap();
+            assert_eq!(relative_in(at(ts), now, tz), text, "{ts}");
+        }
     }
 
     #[test]

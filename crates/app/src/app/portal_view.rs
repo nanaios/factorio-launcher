@@ -2,7 +2,9 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use eframe::egui::{self, Align, Label, Layout, RichText, ScrollArea, Sense, TextStyle, Ui, vec2};
+use eframe::egui::{
+    self, Align, Label, Layout, RichText, ScrollArea, Sense, TextStyle, Ui, Vec2, vec2,
+};
 use factorio_launcher_core::{
     Version, format,
     mods::DependencyKind,
@@ -11,10 +13,11 @@ use factorio_launcher_core::{
 
 use super::LauncherApp;
 use crate::{
+    icons::{self, Icon},
     jobs::Job,
     skin::Backdrop,
     theme::{self, color},
-    widgets::{self, FButton, deep_panel, dialog, dropdown, heading, list_row, text_field, weak},
+    widgets::{self, FButton, deep_panel, dialog, dropdown, heading, list_row, search_field, weak},
 };
 
 const ROW_HEIGHT: f32 = 50.0;
@@ -55,6 +58,8 @@ pub(super) struct PortalView {
     /// 取得中のものは `None`
     details: HashMap<String, Option<Result<Arc<ModDetails>, String>>>,
     catalog_error: Option<String>,
+    /// Mod Portal にログインしている（ダウンロードに要る）
+    logged_in: bool,
     focused: bool,
 }
 
@@ -69,6 +74,7 @@ impl LauncherApp {
             selected: None,
             details: HashMap::new(),
             catalog_error: None,
+            logged_in: self.account().is_some(),
             focused: false,
         });
         self.load_catalog(CATALOG_MAX_AGE);
@@ -130,6 +136,7 @@ impl LauncherApp {
         let width = (screen.x - 80.0).clamp(640.0, 1100.0);
         let height = (screen.y - 170.0).max(280.0);
         let mut back = false;
+        let mut log_in = false;
         let mut install = None;
         let ((), close) = dialog(ctx, "portal", "Mod を探す", width, |ui| {
             self.portal_toolbar(ui, &mut view);
@@ -148,19 +155,28 @@ impl LauncherApp {
                 back = ui.add(FButton::new("戻る").back()).clicked();
                 let status = match &self.catalog {
                     Some(catalog) => format!(
-                        "{} / {} 個",
+                        "{} / {}",
                         format::count(view.hits.len() as u64),
                         format::count(catalog.mods.len() as u64)
                     ),
                     None => String::new(),
                 };
                 ui.label(weak(status));
-                let width = ui.available_width();
-                if width > 8.0 {
-                    widgets::drag_filler(ui, vec2(width, 32.0), false);
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !view.logged_in {
+                        log_in = self.login_button(ui);
+                        ui.colored_label(color::WARNING, "未ログイン");
+                    }
+                    let width = ui.available_width();
+                    if width > 8.0 {
+                        widgets::drag_filler(ui, vec2(width, 32.0), false);
+                    }
+                });
             });
         });
+        if log_in {
+            return self.play_to_log_in();
+        }
 
         // 手前にほかのダイアログがあるときの Esc で、こちらまで閉じないようにする
         let covered = self.dialog.is_some() || self.foreground.is_some();
@@ -177,7 +193,7 @@ impl LauncherApp {
 
     fn portal_toolbar(&mut self, ui: &mut Ui, view: &mut PortalView) {
         ui.horizontal(|ui| {
-            let edit = text_field(ui, &mut view.query, "名前・作者・説明で検索", 260.0);
+            let edit = search_field(ui, &mut view.query, "Mod の検索", 260.0);
             if !view.focused {
                 edit.request_focus();
                 view.focused = true;
@@ -186,10 +202,8 @@ impl LauncherApp {
             dropdown(ui, &mut view.sort, &SORTS);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let loading = self.catalog.is_none() && view.catalog_error.is_none();
-                if ui
-                    .add_enabled(!loading, FButton::new("再読み込み"))
-                    .clicked()
-                {
+                let reload = FButton::icon(Icon::Refresh, "再読み込み");
+                if ui.add_enabled(!loading, reload).clicked() {
                     view.catalog_error = None;
                     view.searched = None;
                     view.details.clear();
@@ -208,16 +222,16 @@ impl LauncherApp {
             ui.set_min_size(vec2(ui.available_width(), height));
             ui.spacing_mut().item_spacing.y = 0.0;
             let Some(catalog) = catalog else {
-                ui.add_space(height * 0.4);
-                ui.vertical_centered(|ui| match &view.catalog_error {
-                    Some(e) => ui.colored_label(color::ERROR, e),
-                    None => ui.label(weak("Mod Portal から一覧を読み込んでいます")),
-                });
+                if let Some(e) = &view.catalog_error {
+                    ui.add_space(height * 0.4);
+                    ui.vertical_centered(|ui| ui.colored_label(color::ERROR, e));
+                } else {
+                    widgets::paint_spinner(ui, ui.max_rect());
+                }
                 return;
             };
             if view.hits.is_empty() {
-                ui.add_space(height * 0.4);
-                ui.vertical_centered(|ui| ui.label(weak("見つかりませんでした")));
+                widgets::paint_empty(ui, ui.max_rect(), Icon::Search);
                 return;
             }
             let hits = std::mem::take(&mut view.hits);
@@ -242,21 +256,24 @@ impl LauncherApp {
     /// 1 行。押されたら `true`。
     fn portal_row(&self, ui: &mut Ui, m: &CatalogMod, selected: bool) -> bool {
         let row = list_row(ui, ROW_HEIGHT, selected, &m.title);
-        let installed = self.installed_version(&m.name);
-        let state = match installed {
-            Some(v) if v < m.latest_release.version => Some("更新あり"),
-            Some(_) => Some("導入済み"),
-            None => None,
-        };
-        let state_width = if state.is_some() { 72.0 } else { 0.0 };
-        if let Some(state) = state {
-            let text = RichText::new(state).color(if row.highlighted {
+        // 入っているものには、右端に印を付ける
+        let state = self.installed_version(&m.name).map(|installed| {
+            if installed < m.latest_release.version {
+                Icon::Update
+            } else {
+                Icon::Check
+            }
+        });
+        let state_width = if state.is_some() { 30.0 } else { 0.0 };
+        if let Some(icon) = state {
+            let color = if row.highlighted {
                 color::TEXT_ON_LIGHT
             } else {
                 color::SUCCESS
-            });
-            let offset = vec2(row.rect.width() - state_width, 8.0);
-            row.text(ui, text, TextStyle::Small, offset, 0.0);
+            };
+            let center = row.rect.right_top() + vec2(-18.0, 16.0);
+            let square = egui::Rect::from_center_size(center, Vec2::splat(14.0));
+            icons::paint(ui.painter(), square, icon, color);
         }
         row.text(
             ui,
@@ -287,10 +304,7 @@ impl LauncherApp {
         view: &mut PortalView,
         height: f32,
     ) -> Option<String> {
-        let Some(name) = view.selected.clone() else {
-            ui.label(weak("左の一覧から Mod を選んでください"));
-            return None;
-        };
+        let name = view.selected.clone()?;
         self.load_details(view, &name);
         let details = match view.details.get(&name) {
             Some(Some(Ok(details))) => Arc::clone(details),
@@ -299,7 +313,7 @@ impl LauncherApp {
                 return None;
             }
             _ => {
-                ui.label(weak("読み込んでいます"));
+                widgets::paint_spinner(ui, ui.max_rect());
                 return None;
             }
         };
@@ -309,14 +323,12 @@ impl LauncherApp {
         ui.horizontal_top(|ui| {
             let (rect, _) =
                 ui.allocate_exact_size(vec2(THUMBNAIL_SIZE, THUMBNAIL_SIZE), Sense::hover());
-            let texture = details
-                .thumbnail
-                .as_deref()
-                .and_then(|path| self.images.mod_thumbnail(path))
-                .and_then(|loaded| loaded.texture);
-            match texture {
+            let path = details.thumbnail.as_deref();
+            let image = path.map(|path| self.images.mod_thumbnail(path));
+            let loading = matches!(image, Some(None));
+            match image.flatten().and_then(|loaded| loaded.texture) {
                 Some(texture) => widgets::paint_image_cover(ui, &texture, rect),
-                None => widgets::paint_image_placeholder(ui, rect, ""),
+                None => widgets::paint_image_placeholder(ui, rect, loading),
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -335,7 +347,7 @@ impl LauncherApp {
         let dependencies = release.map(|r| r.dependencies()).unwrap_or_default();
         ScrollArea::vertical()
             .id_salt(&name)
-            .max_height((height - THUMBNAIL_SIZE - 6.0 - 80.0).max(60.0))
+            .max_height((height - THUMBNAIL_SIZE - 6.0 - 64.0).max(60.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.add(Label::new(&details.summary).wrap());
@@ -363,27 +375,22 @@ impl LauncherApp {
 
         let mut install = false;
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let width = ui.available_width();
-            if ui
-                .add(FButton::new("Mod Portal で開く").min_size(vec2(width, 28.0)))
-                .clicked()
-            {
-                self.open_url(Portal::web_url(&name));
-            }
-            let installed = self.installed_version(&name);
-            let running = self.selected.as_ref().is_some_and(|id| self.is_running(id));
-            let (label, enabled) = match (release, installed) {
-                (None, _) => ("今の Factorio では使えません".to_owned(), false),
-                (Some(r), Some(v)) if v >= r.version => (format!("導入済み（{v}）"), false),
-                (Some(r), Some(v)) => (format!("更新（{v} → {}）", r.version), true),
-                (Some(_), None) => ("プロファイルに追加".to_owned(), true),
-            };
-            install = ui
-                .add_enabled(
-                    enabled && !running,
-                    FButton::confirm(label).min_size(vec2(width, 32.0)),
-                )
-                .clicked();
+            ui.horizontal(|ui| {
+                let web = FButton::icon(Icon::External, "Mod Portal で開く");
+                if ui.add(web.min_size(Vec2::splat(32.0))).clicked() {
+                    self.open_url(Portal::web_url(&name));
+                }
+                let installed = self.installed_version(&name);
+                let running = self.selected.as_ref().is_some_and(|id| self.is_running(id));
+                let (label, enabled) = match (release, installed) {
+                    (None, _) => ("未対応".to_owned(), false),
+                    (Some(r), Some(v)) if v >= r.version => (format!("導入済み（{v}）"), false),
+                    (Some(r), Some(v)) => (format!("更新（{v} → {}）", r.version), true),
+                    (Some(_), None) => ("追加".to_owned(), true),
+                };
+                let button = FButton::confirm(label).min_size(vec2(ui.available_width(), 32.0));
+                install = ui.add_enabled(enabled && !running, button).clicked();
+            });
         });
         install.then_some(name)
     }
