@@ -1,87 +1,99 @@
 //! プロファイルの「設定」タブ。
 
-use eframe::egui::{Key, Ui};
+use eframe::egui::{Id, Key, Label, Ui};
 use factorio_launcher_core::Profile;
 
 use super::LauncherApp;
-use crate::widgets::{FButton, checkbox, heading, text_field, weak};
+use crate::{
+    icons::Icon,
+    widgets::{FButton, checkbox, form_row, text_field, weak},
+};
+
+/// 打ち込んでいる途中の、プロファイルの新しい名前。
+pub(super) struct Rename {
+    profile_id: String,
+    name: String,
+    /// 入力欄の ID
+    field: Id,
+}
 
 impl LauncherApp {
     pub(super) fn profile_settings_tab(&mut self, ui: &mut Ui, profile: &Profile) {
-        if self.rename.as_ref().is_none_or(|(id, _)| id != &profile.id) {
-            self.rename = Some((profile.id.clone(), profile.name().to_owned()));
-        }
-        let mut rename_to = None;
+        ui.spacing_mut().item_spacing.y = 10.0;
+        form_row(ui, "名前", |ui| self.name_field(ui, profile));
 
-        heading(ui, "名前");
-        if let Some((_, name)) = &mut self.rename {
-            ui.horizontal(|ui| {
-                let edit = text_field(ui, name, "", 320.0);
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let changed = name.trim() != profile.name();
-                if (ui.add_enabled(changed, FButton::new("変更")).clicked() || enter) && changed {
-                    rename_to = Some(name.clone());
+        // 標準プロファイルは共有の元になる側で、切り替えるものがない
+        if !profile.is_standard() {
+            form_row(ui, "ブループリント", |ui| {
+                let mut share = profile.meta.share_blueprints;
+                if checkbox(ui, &mut share, "ほかのプロファイルと共有").changed() {
+                    let mut changed = profile.clone();
+                    match self.store.set_share_blueprints(&mut changed, share) {
+                        Ok(()) => self.reload_profiles(),
+                        Err(e) => self.show_error(e.to_string()),
+                    }
                 }
             });
         }
 
-        let mut share = profile.meta.share_blueprints;
-        let mut toggled = false;
-        // 標準プロファイルは共有の元になる側で、切り替えるものがない
-        if !profile.is_standard() {
-            ui.add_space(12.0);
-            heading(ui, "ブループリント");
-            toggled = checkbox(
-                ui,
-                &mut share,
-                "「マイブループリント」をほかのプロファイルと共有する",
-            )
-            .changed();
-            ui.label(weak("次に起動したときから変わります。").small());
-        }
+        form_row(ui, "フォルダ", |ui| {
+            ui.horizontal(|ui| {
+                if ui.add(FButton::icon(Icon::Folder, "開く")).clicked() {
+                    // 標準プロファイルでは、一度も起動していないとまだない
+                    let _ = std::fs::create_dir_all(&profile.dir);
+                    self.open(&profile.dir);
+                }
+                let path = profile.dir.display().to_string();
+                ui.add(Label::new(weak(path)).truncate());
+            });
+        });
 
-        ui.add_space(12.0);
-        heading(ui, "フォルダ");
-        ui.label(weak(profile.dir.display().to_string()));
-        let mut open = None;
-        ui.horizontal(|ui| {
-            if ui.add(FButton::new("フォルダを開く")).clicked() {
-                let _ = std::fs::create_dir_all(&profile.dir);
-                open = Some(profile.dir.clone());
-            }
+        form_row(ui, "Factorio のログ", |ui| {
             let log = profile.log_file();
-            if ui
-                .add_enabled(log.is_file(), FButton::new("Factorio のログ"))
-                .clicked()
-            {
-                open = Some(log);
+            let button = FButton::icon(Icon::Log, "開く");
+            if ui.add_enabled(log.is_file(), button).clicked() {
+                self.open(&log);
             }
         });
-        ui.add_space(4.0);
-        let note = if profile.is_standard() {
-            "ランチャーを使わずに起動した Factorio と同じフォルダです。ここで Mod やセーブを変えると、いつもの Factorio でも変わります。"
-        } else {
-            "プロファイルのセーブは Steam Cloud には同期されません。大事なセーブはバックアップしてください。"
-        };
-        ui.label(weak(note).small());
+    }
 
-        if let Some(new_name) = rename_to {
-            let mut renamed = profile.clone();
-            match self.store.rename(&mut renamed, &new_name) {
-                Ok(()) => self.reload_profiles(),
-                Err(e) => self.show_error(e.to_string()),
-            }
-            self.rename = None;
+    /// 名前の入力欄。確定は [`LauncherApp::finish_rename`] で行う。
+    fn name_field(&mut self, ui: &mut Ui, profile: &Profile) {
+        let editing = self.rename.as_ref().filter(|r| r.profile_id == profile.id);
+        let mut name = editing
+            .map_or(profile.name(), |r| r.name.as_str())
+            .to_owned();
+        let edit = text_field(ui, &mut name, "", 320.0);
+        if edit.has_focus() || edit.lost_focus() {
+            self.rename = Some(Rename {
+                profile_id: profile.id.clone(),
+                name,
+                field: edit.id,
+            });
         }
-        if toggled {
-            let mut changed = profile.clone();
-            match self.store.set_share_blueprints(&mut changed, share) {
-                Ok(()) => self.reload_profiles(),
-                Err(e) => self.show_error(e.to_string()),
-            }
+    }
+
+    /// 名前の欄から離れていたら（Enter・ほかの場所を押した・タブを変えた）、打ち込んだ名前に変える。
+    /// Esc で離れたときと、空の名前のときは元のままにする。画面を描く前に毎回呼ぶ。
+    pub(super) fn finish_rename(&mut self) {
+        let focused = self.ctx.memory(|m| m.focused());
+        let Some(rename) = self.rename.take_if(|r| focused != Some(r.field)) else {
+            return;
+        };
+        if self.ctx.input(|i| i.key_pressed(Key::Escape)) {
+            return;
         }
-        if let Some(path) = open {
-            self.open(&path);
+        let profile = self.profiles.iter().find(|p| p.id == rename.profile_id);
+        let Some(mut profile) = profile.cloned() else {
+            return;
+        };
+        let name = rename.name.trim();
+        if name.is_empty() || name == profile.name() {
+            return;
+        }
+        match self.store.rename(&mut profile, name) {
+            Ok(()) => self.reload_profiles(),
+            Err(e) => self.show_error(e.to_string()),
         }
     }
 }

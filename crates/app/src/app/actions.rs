@@ -15,6 +15,9 @@ use factorio_launcher_core::{
 use super::{LauncherApp, RunningGame, Tab, dialogs::Dialog};
 use crate::jobs::{Finish, Job, JobHandle};
 
+/// Mod の更新を裏で調べる処理の名前。
+pub(super) const CHECK_MODS: &str = "Mod の更新の確認";
+
 /// 計画を実行する先。
 #[derive(Clone)]
 pub(super) enum PlanTarget {
@@ -38,9 +41,32 @@ impl LauncherApp {
 
     /// エラーを見せる。利用者が自分で中止したときは何も出さない。
     pub(super) fn report(&mut self, error: Error) {
-        if !matches!(error, Error::Cancelled) {
-            self.show_error(error.to_string());
+        match error {
+            Error::Cancelled => {}
+            Error::NoCredentials | Error::LoginRejected => {
+                self.dialog = Some(Dialog::Login(error.to_string()));
+            }
+            error => self.show_error(error.to_string()),
         }
+    }
+
+    /// ごみ箱に移したものを知らせ、「元に戻す」で `restore` を行う。`then` は、戻せた後にすること。
+    pub(super) fn notify_trashed(
+        &mut self,
+        name: String,
+        restore: impl FnOnce() -> Result<()> + Send + 'static,
+        then: impl FnOnce(&mut Self) + Send + 'static,
+    ) {
+        self.notify_removed(name, move |app| {
+            // ごみ箱の中を探すのに、時間がかかることがある
+            app.run_foreground("元に戻す", move |_| {
+                let result = restore();
+                Box::new(move |app| match result {
+                    Ok(()) => then(app),
+                    Err(e) => app.report(e),
+                })
+            });
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -88,7 +114,7 @@ impl LauncherApp {
         };
         match launch::launch(ctx, &mut profile, &target) {
             Ok(process) => {
-                self.notice = None;
+                self.toast = None;
                 self.watch_game(&profile, process);
                 self.reload_profiles();
             }
@@ -130,6 +156,8 @@ impl LauncherApp {
 
     fn game_exited(&mut self, profile_id: &str, exit: &GameExit) {
         self.game = None;
+        // 遊んだものがいちばん新しくなっているので、次もそこから始められるようにする
+        self.saves_view.forget_choice();
         // 遊んでいる間に名前などを変えているかもしれないので、読み直してから書く
         let result = self
             .store
@@ -142,9 +170,11 @@ impl LauncherApp {
         if !exit.is_success()
             && let Some(profile) = self.profiles.iter().find(|p| p.id == profile_id)
         {
+            let log = profile.log_file();
             self.dialog = Some(Dialog::GameFailed {
                 code: exit.code.unwrap_or_default(),
-                log: profile.log_file(),
+                reason: launch::crash_reason(&log),
+                log,
             });
         }
     }
@@ -179,7 +209,7 @@ impl LauncherApp {
             Box::new(move |app| {
                 app.reload_mods();
                 if !added.is_empty() {
-                    app.notice = Some(format!("{} を追加しました", summarize(&added)));
+                    app.notify(format!("{} を追加しました", summarize(&added)));
                 }
                 if !errors.is_empty() {
                     app.show_error(errors.join("\n"));
@@ -204,7 +234,7 @@ impl LauncherApp {
             let wanted: Vec<Wanted> = names.into_iter().map(Wanted::latest).collect();
             let plan = plan::resolve(&wanted, &mods, factorio, |name| {
                 check_cancel(job)?;
-                job.report(format!("{name} を調べています"), None);
+                job.report(name, None);
                 portal.details(name)
             });
             Box::new(move |app| match plan {
@@ -252,7 +282,7 @@ impl LauncherApp {
             let plan = SaveHeader::read(&save).and_then(|header| {
                 plan::match_save(&header, &mods, factorio, &cache, &local, |name| {
                     check_cancel(job)?;
-                    job.report(format!("{name} を調べています"), None);
+                    job.report(name, None);
                     portal.details(name)
                 })
             });
@@ -266,11 +296,10 @@ impl LauncherApp {
     /// 頼まれたとおりのものだけを入れるならそのまま進め、ほかにも変わるものがあれば確認を出す。
     fn confirm_plan(&mut self, target: PlanTarget, plan: Plan) {
         if plan.is_empty() && plan.problems.is_empty() {
-            self.notice = Some("すでに最新のものが入っています".to_owned());
+            self.notify("すでに最新です");
             return;
         }
-        let quiet = plan.problems.is_empty() && plan.notes.is_empty();
-        let is_simple = quiet
+        let is_simple = plan.problems.is_empty()
             && match target {
                 PlanTarget::Profile(_) => {
                     plan.recommended.is_empty()
@@ -284,7 +313,23 @@ impl LauncherApp {
         if is_simple {
             self.run_plan(target, plan);
         } else {
-            self.dialog = Some(Dialog::ConfirmPlan { target, plan });
+            let mut enable = plan.enable.clone();
+            let mut disable = Vec::new();
+            if let (PlanTarget::Profile(_), Some(names), Ok(mods)) =
+                (&target, &plan.enable_only, &self.mods)
+            {
+                let (on, off) = mods.enable_only_changes(names);
+                enable.extend(on);
+                enable.sort();
+                enable.dedup();
+                disable = off;
+            }
+            self.dialog = Some(Dialog::ConfirmPlan {
+                target,
+                plan,
+                enable,
+                disable,
+            });
         }
     }
 
@@ -320,11 +365,10 @@ impl LauncherApp {
                     Box::new(move |app| {
                         app.reload_mods();
                         match result {
-                            Ok(()) if titles.is_empty() => {
-                                app.notice = Some("Mod の有効/無効を変えました".to_owned());
-                            }
+                            // 有効/無効だけなら、一覧を見れば分かる
+                            Ok(()) if titles.is_empty() => {}
                             Ok(()) => {
-                                app.notice = Some(format!("{} を入れました", summarize(&titles)));
+                                app.notify(format!("{} を入れました", summarize(&titles)));
                             }
                             Err(e) => app.report(e),
                         }
@@ -343,7 +387,7 @@ impl LauncherApp {
         });
     }
 
-    /// 選択中のプロファイルの Mod に、新しいバージョンがないか調べる。
+    /// 選択中のプロファイルの Mod に、新しいバージョンがないか裏で調べる。
     pub(super) fn check_mod_updates(&mut self, profile: &Profile) {
         let (Some(factorio), Ok(mods)) = (self.factorio_version(), &self.mods) else {
             return;
@@ -351,7 +395,7 @@ impl LauncherApp {
         let names: Vec<String> = mods.mods().iter().map(|m| m.info.name.clone()).collect();
         let portal = self.portal.clone();
         let id = profile.id.clone();
-        self.run_foreground("Mod の更新の確認", move |_| {
+        let job = Job::spawn(&self.ctx, CHECK_MODS, move |_| {
             let result = portal.latest_releases(&names, factorio);
             Box::new(move |app| {
                 let (Ok(mods), true) = (&app.mods, app.selected.as_ref() == Some(&id)) else {
@@ -364,15 +408,16 @@ impl LauncherApp {
                             .map(|(name, release)| (name, release.version))
                             .filter(|(name, v)| mods.version_of(name).is_some_and(|now| now < *v))
                             .collect();
-                        app.notice = Some(match app.mod_updates.len() {
-                            0 => "Mod はすべて最新です".to_owned(),
-                            n => format!("{n} 個の Mod に新しいバージョンがあります"),
-                        });
+                        // 更新があれば、一覧と「すべて更新」のボタンに出る
+                        if app.mod_updates.is_empty() {
+                            app.notify("Mod はすべて最新です");
+                        }
                     }
                     Err(e) => app.report(e),
                 }
             })
         });
+        self.background.push(job);
     }
 
     // -----------------------------------------------------------------------
@@ -380,8 +425,7 @@ impl LauncherApp {
 
     pub(super) fn duplicate_profile(&mut self, source: Profile, name: String) {
         let store = self.store.clone();
-        self.run_foreground("プロファイルの複製", move |job| {
-            job.report("コピーしています", None);
+        self.run_foreground("プロファイルの複製", move |_| {
             let result = store.duplicate(&source, &name);
             Box::new(move |app| app.after_created(result, Tab::Mods))
         });
@@ -430,10 +474,7 @@ impl LauncherApp {
             Box::new(move |app| {
                 app.reload_contents();
                 match result {
-                    Ok(skipped) => {
-                        app.notice = Some("取り込みました".to_owned());
-                        app.report_skipped(&skipped);
-                    }
+                    Ok(skipped) => app.report_skipped(&skipped),
                     Err(e) => app.report(e),
                 }
             })
@@ -455,8 +496,33 @@ impl LauncherApp {
         match result {
             Ok(profile) => {
                 self.tab = tab;
-                self.select(profile.id.clone());
-                self.notice = Some(format!("「{}」を作りました", profile.name()));
+                self.select(profile.id);
+            }
+            Err(e) => self.report(e),
+        }
+    }
+
+    /// プロファイルをごみ箱に移す。ごみ箱に入らないときは、完全に消すかを確かめる。
+    pub(super) fn delete_profile(&mut self, profile: Profile) {
+        match self.store.move_to_trash(&profile) {
+            Ok(()) => {
+                self.reload_profiles();
+                let store = self.store.clone();
+                let id = profile.id.clone();
+                self.notify_trashed(
+                    profile.name().to_owned(),
+                    move || store.restore_from_trash(&profile),
+                    move |app| {
+                        app.reload_profiles();
+                        app.select(id);
+                    },
+                );
+            }
+            Err(Error::Trash { message, .. }) => {
+                self.dialog = Some(Dialog::DeleteForever {
+                    profile,
+                    reason: message,
+                });
             }
             Err(e) => self.report(e),
         }

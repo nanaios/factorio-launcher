@@ -7,11 +7,15 @@ use std::{
         mpsc::{self, TryRecvError},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use eframe::egui;
 
 use crate::app::LauncherApp;
+
+/// 始まってからこの間は、進み具合の表示を出さない。すぐに終わる処理で画面がちらつかないようにする。
+const QUIET: Duration = Duration::from_millis(250);
 
 /// 処理が終わった後に画面側で行うこと。
 pub type Finish = Box<dyn FnOnce(&mut LauncherApp) + Send>;
@@ -27,6 +31,7 @@ pub struct Progress {
 /// 別のスレッドで動いている処理。
 pub struct Job {
     pub title: String,
+    started: Instant,
     finished: mpsc::Receiver<Finish>,
     handle: JobHandle,
 }
@@ -77,6 +82,7 @@ impl Job {
         });
         Self {
             title: title.into(),
+            started: Instant::now(),
             finished,
             handle,
         }
@@ -91,6 +97,13 @@ impl Job {
                 app.show_error("処理の途中で予期しないエラーが起きました".to_owned());
             })),
         }
+    }
+
+    /// 始まったばかりなら、進み具合の表示を出すまでの残り。
+    pub fn quiet_for(&self) -> Option<Duration> {
+        QUIET
+            .checked_sub(self.started.elapsed())
+            .filter(|left| !left.is_zero())
     }
 
     pub fn progress(&self) -> Progress {

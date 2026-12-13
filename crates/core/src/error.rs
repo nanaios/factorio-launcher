@@ -36,15 +36,13 @@ pub enum Error {
     #[error("{} に Factorio が見つかりません", .0.display())]
     FactorioNotFound(PathBuf),
 
-    #[error("Factorio がすでに起動しています。終了してからもう一度試してください")]
+    #[error("Factorio がすでに起動しています")]
     AlreadyRunning,
 
     #[error("セーブ {} が見つかりません", .0.display())]
     SaveNotFound(PathBuf),
 
-    #[error(
-        "「{0}」はサーバーのアドレスとして読めません。「example.com」や「192.168.0.10:34197」のように入力してください"
-    )]
+    #[error("「{0}」はサーバーのアドレスとして読めません")]
     InvalidServerAddress(String),
 
     #[error("同じアドレスのサーバー「{0}」がすでにあります")]
@@ -65,14 +63,10 @@ pub enum Error {
     #[error("Mod Portal に「{0}」が見つかりません")]
     ModNotFound(String),
 
-    #[error(
-        "Mod Portal のログイン情報が見つかりません。Factorio を起動して、ゲーム内の Mod 画面で factorio.com のアカウントにログインしてください"
-    )]
+    #[error("Mod Portal にログインしていません")]
     NoCredentials,
 
-    #[error(
-        "Mod Portal がダウンロードを受け付けませんでした。Factorio のゲーム内でログインし直してください"
-    )]
+    #[error("Mod Portal のログインが無効になっています")]
     LoginRejected,
 
     #[error("ダウンロードした {0} が壊れています（SHA-1 が一致しません）")]
@@ -83,6 +77,9 @@ pub enum Error {
 
     #[error("{} をごみ箱に移せませんでした: {message}", path.display())]
     Trash { path: PathBuf, message: String },
+
+    #[error("{} をごみ箱から戻せませんでした: {message}", path.display())]
+    Restore { path: PathBuf, message: String },
 }
 
 /// core の `Result`。

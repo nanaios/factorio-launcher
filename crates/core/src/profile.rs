@@ -23,7 +23,7 @@ use std::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, Server, error::IoResultExt, fs_util};
+use crate::{Error, Result, Server, error::IoResultExt, fs_util, os};
 
 /// プロファイル名の最大文字数。
 pub const MAX_NAME_CHARS: usize = 64;
@@ -322,8 +322,25 @@ impl ProfileStore {
         profile.save_meta()
     }
 
-    /// プロファイルのフォルダを中身（セーブも含む）ごと削除する。元に戻せない。
+    /// プロファイルのフォルダを、中身（セーブも含む）ごとごみ箱に移す。
+    pub fn move_to_trash(&self, profile: &Profile) -> Result<()> {
+        self.check_deletable(profile)?;
+        os::move_to_trash(&profile.dir)
+    }
+
+    /// [`ProfileStore::move_to_trash`] でごみ箱に移したものを戻す。
+    pub fn restore_from_trash(&self, profile: &Profile) -> Result<()> {
+        os::restore_from_trash(&profile.dir)
+    }
+
+    /// プロファイルのフォルダを中身ごと削除する。元に戻せない。
     pub fn delete(&self, profile: &Profile) -> Result<()> {
+        self.check_deletable(profile)?;
+        fs::remove_dir_all(&profile.dir).at(&profile.dir)
+    }
+
+    /// 消してよいフォルダか。標準プロファイルや、プロファイルではないフォルダは消さない。
+    fn check_deletable(&self, profile: &Profile) -> Result<()> {
         if profile.is_standard() {
             return Err(Error::StandardProfile);
         }
@@ -332,7 +349,7 @@ impl ProfileStore {
         if !inside_store || !is_valid_id(&profile.id) || !profile.meta_file().is_file() {
             return Err(Error::NotAProfileDir(profile.dir.clone()));
         }
-        fs::remove_dir_all(&profile.dir).at(&profile.dir)
+        Ok(())
     }
 
     /// 名前から ID を決めてフォルダを作る（中身はまだ空）。
@@ -523,6 +540,10 @@ mod tests {
             meta: ProfileMeta::new("x"),
         };
         assert!(matches!(store.delete(&fake), Err(Error::NotAProfileDir(_))));
+        assert!(matches!(
+            store.move_to_trash(&fake),
+            Err(Error::NotAProfileDir(_))
+        ));
         assert!(outside.exists());
     }
 
@@ -574,6 +595,10 @@ mod tests {
         fs::create_dir_all(standard.saves_dir()).unwrap();
         assert!(matches!(
             store.delete(&standard),
+            Err(Error::StandardProfile)
+        ));
+        assert!(matches!(
+            store.move_to_trash(&standard),
             Err(Error::StandardProfile)
         ));
         assert!(matches!(

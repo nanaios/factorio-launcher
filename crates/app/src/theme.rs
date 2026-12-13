@@ -25,6 +25,8 @@ pub mod color {
     pub const TEXT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
     /// 補足の文字
     pub const TEXT_WEAK: Color32 = Color32::from_rgb(0xa8, 0xa7, 0xa8);
+    /// 何もない場所の、薄い大きな絵
+    pub const FAINT: Color32 = Color32::from_rgb(0x4a, 0x49, 0x4a);
     /// 見出しのクリーム色
     pub const HEADING: Color32 = Color32::from_rgb(0xff, 0xe6, 0xc0);
     /// 明るい部品（ボタン・入力欄・ホバーした項目）の上の文字
@@ -53,6 +55,8 @@ pub mod color {
     pub const ERROR: Color32 = Color32::from_rgb(0xff, 0x88, 0x88);
     pub const SUCCESS: Color32 = Color32::from_rgb(0x93, 0xe9, 0x98);
 
+    /// 標準プロファイルのアイコンの地
+    pub const STANDARD_ICON: Color32 = Color32::from_rgb(0x55, 0x55, 0x58);
     /// プロファイルのアイコンに使う色（Factorio の信号の色に寄せる）
     pub const ICON_PALETTE: [Color32; 8] = [
         Color32::from_rgb(0xd3, 0x3f, 0x3a),

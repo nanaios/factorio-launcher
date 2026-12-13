@@ -137,6 +137,11 @@ pub fn delete(save: &SaveFile) -> Result<()> {
     os::move_to_trash(&save.path)
 }
 
+/// [`delete`] でごみ箱に移したものを戻す。
+pub fn undelete(save: &SaveFile) -> Result<()> {
+    os::restore_from_trash(&save.path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

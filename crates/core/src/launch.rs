@@ -5,7 +5,7 @@
 
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Read as _, Seek as _, SeekFrom},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -269,6 +269,27 @@ impl GameProcess {
     }
 }
 
+/// 異常終了した理由。ログの最後のエラーの行から、時刻を除いたもの。
+/// ログが読めないか、エラーの行がなければ `None`。
+pub fn crash_reason(log: &Path) -> Option<String> {
+    /// 読むのは終わりのこれだけ（Mod が多いとログは大きくなる）
+    const TAIL: u64 = 256 * 1024;
+
+    let mut file = File::open(log).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    // エラーの行は「   0.930 Error ModManager.cpp:1762: ...」の形
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let (_time, rest) = line.trim_start().split_once(' ')?;
+            rest.starts_with("Error ").then(|| rest.to_owned())
+        })
+}
+
 /// 終了した後の片付け。共有するファイルを集め、最後に遊んだ日時を終了した時刻にする。
 pub fn after_exit(data_dir: &DataDir, profile: &mut Profile) -> Result<()> {
     profile.meta.last_played_at = Some(Timestamp::now());
@@ -466,6 +487,24 @@ mod tests {
             read_ini(&path).unwrap().unwrap().get("path", "write-data"),
             Some(s.main.dir().to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn crash_reason_is_the_last_error_in_the_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("factorio-current.log");
+        assert_eq!(crash_reason(&log), None);
+
+        // 読む範囲より長いログでも、終わりのほうを見つける
+        let mut text: String = (0..20_000)
+            .map(|i| format!("   0.{i} Loading mod m{i} 1.0.0 (data.lua)\n"))
+            .collect();
+        fs::write(&log, &text).unwrap();
+        assert_eq!(crash_reason(&log), None);
+        text.push_str("   1.1 Error A.cpp:1: first\n   1.2 a\n");
+        text.push_str("   1.4 Error B.cpp:2: last\nstack traceback:\n   1.5 Goodbye\n");
+        fs::write(&log, &text).unwrap();
+        assert_eq!(crash_reason(&log).as_deref(), Some("Error B.cpp:2: last"));
     }
 
     #[test]
