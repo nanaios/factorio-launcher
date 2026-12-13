@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use factorio_launcher_core::{
     Error, GameExit, GameProcess, LaunchContext, LaunchTarget, MainData, Profile, Result,
-    SaveHeader, Server, format,
+    SaveHeader, Server, format, icon,
     import::{self, ImportOptions},
     launch,
     mods::{Installer, Plan, ProfileMods, Wanted, install, plan},
@@ -429,6 +429,46 @@ impl LauncherApp {
             let result = store.duplicate(&source, &name);
             Box::new(move |app| app.after_created(result, Tab::Mods))
         });
+    }
+
+    /// 選んだ画像をプロファイルのアイコンにする。読めない画像なら、設定のダイアログにその旨を出す。
+    pub(super) fn change_icon(&mut self, mut profile: Profile, image: PathBuf) {
+        let store = self.store.clone();
+        self.run_foreground("アイコンの変更", move |_| {
+            let result = icon::from_file(&image)
+                .and_then(|png| store.set_icon(&mut profile, Some(png.as_slice())));
+            Box::new(move |app| {
+                app.reload_profiles();
+                let error = result.err().map(|e| e.to_string());
+                match (&mut app.dialog, error) {
+                    (Some(Dialog::ProfileSettings { icon_error, .. }), error) => {
+                        *icon_error = error;
+                    }
+                    (_, Some(error)) => app.show_error(error),
+                    (_, None) => {}
+                }
+            })
+        });
+    }
+
+    /// アイコンの画像を外し、名前の頭文字に戻す。確認は出さず、元に戻せるようにする。
+    pub(super) fn remove_icon(&mut self, mut profile: Profile) {
+        let removed = std::fs::read(profile.icon_file());
+        if let Err(e) = self.store.set_icon(&mut profile, None) {
+            return self.show_error(e.to_string());
+        }
+        self.reload_profiles();
+        if let Some(Dialog::ProfileSettings { icon_error, .. }) = &mut self.dialog {
+            *icon_error = None;
+        }
+        if let Ok(png) = removed {
+            self.notify_removed("アイコンの画像", move |app| {
+                if let Err(e) = app.store.set_icon(&mut profile, Some(png.as_slice())) {
+                    app.show_error(e.to_string());
+                }
+                app.reload_profiles();
+            });
+        }
     }
 
     /// サーバーを登録した、Mod のない新しいプロファイルを作る。Mod は、つなぐときに Factorio が合わせる。

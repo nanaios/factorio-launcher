@@ -845,7 +845,7 @@ fn icon_color(id: &str) -> Color32 {
     color::ICON_PALETTE[hash as usize % color::ICON_PALETTE.len()]
 }
 
-/// プロファイルのアイコン。名前の頭文字を、ID から決まる色の四角に描く。
+/// 画像を選んでいないプロファイルのアイコン。名前の頭文字を、ID から決まる色の四角に描く。
 /// 標準プロファイルはランチャーで作ったものではないので、頭文字ではなく歯車にして見分ける。
 pub fn paint_profile_icon(ui: &Ui, rect: Rect, id: &str, name: &str) {
     let rect = rect.round_to_pixels(ui.pixels_per_point());
@@ -874,6 +874,31 @@ pub fn paint_profile_icon(ui: &Ui, rect: Rect, id: &str, name: &str) {
         Color32::from_black_alpha(160),
     );
     painter.text(center, Align2::CENTER_CENTER, &letter, font, color::TEXT);
+}
+
+/// プロファイルのアイコンに選んだ画像。
+pub enum IconImage<'a> {
+    /// 読み込んでいる
+    Loading,
+    /// 四角いっぱいの画像。頭文字のアイコンと並ぶよう、縁に同じ陰影を付ける
+    Opaque(&'a egui::TextureHandle),
+    /// 透明なところのある画像。形を生かして、そのまま置く
+    Transparent(&'a egui::TextureHandle),
+}
+
+/// 画像を選んだプロファイルのアイコン。
+pub fn paint_icon_image(ui: &Ui, rect: Rect, image: IconImage<'_>) {
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    match image {
+        IconImage::Loading => {}
+        IconImage::Opaque(texture) => {
+            let shadow = skin::glow(rect, skin::DIRT, skin::GLOW_WIDTH);
+            ui.painter().add(shadow);
+            paint_image_cover(ui, texture, rect);
+            ui.painter().add(skin::raised_edges(rect));
+        }
+        IconImage::Transparent(texture) => paint_image_cover(ui, texture, rect),
+    }
 }
 
 /// 一覧の空いたところの右クリックを受ける場所。一覧のくぼみいっぱいに、行より先に置く。
@@ -1077,7 +1102,6 @@ const TILE_ICON: f32 = 96.0;
 /// プロファイルのタイル。大きなアイコンと名前だけを見せる。
 #[must_use = "show で配置する"]
 pub struct ProfileTile<'a> {
-    pub id: &'a str,
     pub name: &'a str,
     /// Factorio が動いている
     pub playing: bool,
@@ -1086,14 +1110,14 @@ pub struct ProfileTile<'a> {
 }
 
 impl ProfileTile<'_> {
-    /// タイルを描く。戻り値の 2 つ目は、プレイボタンが押されたかどうか。
-    pub fn show(self, ui: &mut Ui) -> (Response, bool) {
+    /// タイルを描く。アイコンは `paint_icon` で描く。戻り値の 2 つ目は、プレイボタンが押されたかどうか。
+    pub fn show(self, ui: &mut Ui, paint_icon: impl FnOnce(&Ui, Rect)) -> (Response, bool) {
         let tile = list_item(ui, TILE_SIZE, false, self.name);
         if !ui.is_rect_visible(tile.rect) {
             return (tile.response, false);
         }
         let icon = tile_icon_rect(tile.rect);
-        paint_profile_icon(ui, icon, self.id, self.name);
+        paint_icon(ui, icon);
         if self.playing {
             let band = icon.with_min_y(icon.bottom() - 26.0);
             ui.painter()
@@ -1162,13 +1186,13 @@ pub fn add_tile(ui: &mut Ui, name: &str) -> Response {
     tile.response.on_hover_text(name)
 }
 
-/// 選ぶ一覧に並べる、プロファイルの 1 行。
-pub fn profile_row(ui: &mut Ui, id: &str, name: &str) -> Response {
+/// 選ぶ一覧に並べる、プロファイルの 1 行。アイコンは `paint_icon` で描く。
+pub fn profile_row(ui: &mut Ui, name: &str, paint_icon: impl FnOnce(&Ui, Rect)) -> Response {
     const HEIGHT: f32 = 36.0;
     let row = list_row(ui, HEIGHT, false, name);
     if ui.is_rect_visible(row.rect) {
         let icon = Rect::from_min_size(row.rect.min + vec2(8.0, 6.0), Vec2::splat(HEIGHT - 12.0));
-        paint_profile_icon(ui, icon, id, name);
+        paint_icon(ui, icon);
         row.text(ui, name, TextStyle::Body, vec2(HEIGHT + 6.0, 8.0), 0.0);
     }
     row.response

@@ -1,6 +1,10 @@
 //! core 全体で使うエラー型。
 
-use std::{io, path::PathBuf};
+use std::{
+    borrow::Cow,
+    io,
+    path::{Path, PathBuf},
+};
 
 /// core の処理が返すエラー。メッセージはそのまま利用者に見せられる日本語にする。
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +61,9 @@ pub enum Error {
     #[error("「{0}」はファイル名として使えません")]
     InvalidFileName(String),
 
+    #[error("{} は画像として読めません", file_name(.0))]
+    InvalidImage(PathBuf),
+
     #[error("{what} に失敗しました: {message}")]
     Network { what: String, message: String },
 
@@ -80,6 +87,10 @@ pub enum Error {
 
     #[error("{} をごみ箱から戻せませんでした: {message}", path.display())]
     Restore { path: PathBuf, message: String },
+}
+
+fn file_name(path: &Path) -> Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
 }
 
 /// core の `Result`。

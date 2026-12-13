@@ -824,6 +824,32 @@ pub fn drag_filler(rect: Rect, pixels_per_point: f32) -> Shape {
     Shape::Vec(shapes)
 }
 
+/// 画像の縁に重ねる陰影。[`tinted_face_shape`] と同じく、上を明るく、下と左右を暗くして、出っ張った面に見せる。
+pub fn raised_edges(rect: Rect) -> Shape {
+    const TOP: Stops = &[
+        (0.0, Color32::from_rgba_premultiplied(102, 102, 102, 102)),
+        (2.0, Color32::TRANSPARENT),
+    ];
+    const BOTTOM: Stops = &[
+        (0.0, black(230)),
+        (0.9, black(230)),
+        (1.75, black(64)),
+        (2.5, Color32::TRANSPARENT),
+    ];
+    const SIDE: Stops = &[(0.0, black(89)), (2.0, Color32::TRANSPARENT)];
+    let mut mesh = Mesh::default();
+    add_bands(&mut mesh, &rect_points(rect), 1.0, |normal| {
+        if normal.y < -0.75 {
+            TOP
+        } else if normal.y > 0.75 {
+            BOTTOM
+        } else {
+            SIDE
+        }
+    });
+    Shape::mesh(mesh)
+}
+
 /// 色から面を作る（プロファイルのアイコン用）。上を明るく、下と左右を暗くする。
 pub fn tinted_face_shape(rect: Rect, base: Color32) -> Shape {
     let lighten = |t| base.lerp_to_gamma(Color32::WHITE, t);

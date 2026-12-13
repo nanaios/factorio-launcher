@@ -14,6 +14,10 @@ factorio-launcher-core.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 rfd = "0.18.0"
 
+[target."cfg(windows)".dependencies]
+# eframe が使っているものと同じ版にする（ウィンドウのアイコンを付けるのに使う）
+winit = { version = "0.30.13", default-features = false }
+
 [lints]
 workspace = true
 

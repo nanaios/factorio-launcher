@@ -8,6 +8,7 @@ mod error;
 pub mod factorio;
 pub mod format;
 mod fs_util;
+pub mod icon;
 pub mod import;
 mod ini;
 pub mod launch;

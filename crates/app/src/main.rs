@@ -12,15 +12,20 @@ mod widgets;
 use eframe::egui;
 use factorio_launcher_core::APP_NAME;
 
+/// アプリのアイコン（256×256）。
+const ICON: &[u8] = include_bytes!("../assets/icon.png");
+
 fn main() -> eframe::Result {
-    let mut viewport = egui::ViewportBuilder::default();
-    // タイトルバーとタスクバーのアイコン。実行ファイルのアイコンは build.rs で埋め込む
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
-        viewport = viewport.with_icon(icon);
-    }
+    let icon = if cfg!(windows) {
+        // Windows では、ウィンドウができてから [`set_window_icons`] で付ける
+        egui::IconData::default()
+    } else {
+        eframe::icon_data::from_png_bytes(ICON).unwrap_or_default()
+    };
     let options = eframe::NativeOptions {
-        viewport: viewport
+        viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
+            .with_icon(icon)
             .with_inner_size([1100.0, 680.0])
             .with_min_inner_size([940.0, 600.0]),
         // 拡大率の高いノート PC でも画面からはみ出しにくいよう、中央に出す
@@ -30,6 +35,40 @@ fn main() -> eframe::Result {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|cc| Ok(Box::new(app::LauncherApp::new(cc)))),
+        Box::new(|cc| {
+            #[cfg(windows)]
+            if let Some(window) = cc.winit_window() {
+                set_window_icons(window);
+            }
+            Ok(Box::new(app::LauncherApp::new(cc)))
+        }),
     )
+}
+
+/// タイトルバーとタスクバーのアイコンを付ける。
+///
+/// eframe に任せると 1 枚の絵を縮めて使うので、細い線がにじむ。実行ファイルに埋め込んだアイコン（build.rs）には
+/// 大きさごとに描いた絵が入っているので、画面の拡大率に合うものをそのまま使う。
+#[cfg(windows)]
+fn set_window_icons(window: &winit::window::Window) {
+    use winit::{
+        dpi::PhysicalSize,
+        platform::windows::{IconExtWindows as _, WindowExtWindows as _},
+        window::Icon,
+    };
+
+    /// 埋め込んだアイコンの番号（winresource の既定）
+    const RESOURCE: u16 = 1;
+
+    let icon = |points: f64| {
+        let side = (points * window.scale_factor()).round() as u32;
+        let embedded = Icon::from_resource(RESOURCE, Some(PhysicalSize::new(side, side)));
+        // リソースコンパイラのない環境でビルドすると、埋め込まれていない
+        embedded.ok().or_else(|| {
+            let icon = eframe::icon_data::from_png_bytes(ICON).ok()?;
+            Icon::from_rgba(icon.rgba, icon.width, icon.height).ok()
+        })
+    };
+    window.set_window_icon(icon(16.0));
+    window.set_taskbar_icon(icon(24.0));
 }

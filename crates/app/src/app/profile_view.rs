@@ -33,7 +33,7 @@ impl LauncherApp {
     fn profile_title_bar(&mut self, ui: &mut Ui, profile: &Profile) {
         let title = |ui: &mut Ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-            widgets::paint_profile_icon(ui, rect, &profile.id, profile.name());
+            self.images.paint_profile_icon(ui, rect, profile);
             ui.scope(|ui| {
                 // 長い名前でも、設定のボタンを押し出さない
                 ui.set_max_width(ui.available_width() - 80.0);
@@ -43,8 +43,7 @@ impl LauncherApp {
         widgets::title_bar(ui, true, title, |ui| {
             let settings = FButton::icon(Icon::Gear, "プロファイルの設定");
             if ui.add(settings).clicked() {
-                let id = profile.id.clone();
-                self.dialog = Some(Dialog::ProfileSettings { id });
+                self.dialog = Some(Dialog::profile_settings(profile));
             }
         });
     }
