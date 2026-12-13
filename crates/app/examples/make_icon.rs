@@ -4,115 +4,279 @@
 //! cargo run -p factorio-launcher --example make_icon
 //! ```
 //!
-//! 重ねた 2 枚の札（プロファイル）と、ランチャーのプレイボタンと同じ右向き矢印を、UI と同じ
-//! 色と陰影で描く。Factorio 本体のアイコンや画像は使わない。
+//! 歯車の輪がそのまま電源マークになっていて、上の歯 1 枚が縦棒を兼ねる。縦棒は「プレイ」のボタンと同じ緑。
+//! 本物の Factorio のアイコンも（錆びた）オレンジの歯車なので、口の開いた輪と緑の縦棒で見分けられるようにする。
+//! Factorio 本体のアイコンや画像は使わない。
+//!
+//! 縮めると縁がにじむので、1 枚を縮めずに、大きさごとに描く。
+//! 形は「縁からの距離（中が負）」を返す関数で表し、その距離から縁の丸みと影を計算する。
+//! 座標は絵の中心が原点で、端が ±1、y は下向き。
 
-use std::{fs::File, io::BufWriter, path::Path};
+use std::{
+    f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU},
+    fs::File,
+    io::BufWriter,
+    path::Path,
+};
 
 use image::{
     ExtendedColorType, Rgba, RgbaImage,
     codecs::ico::{IcoEncoder, IcoFrame},
-    imageops::{self, FilterType},
 };
 
-/// 描くときの大きさ。縮めて滑らかにする。
-const CANVAS: u32 = 1024;
-const SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
+/// 100%・125%・150%・200% の画面の、題名の横（16）・タスクバー（24）・大きいアイコン（32）と、エクスプローラー用。
+const SIZES: [u32; 12] = [16, 20, 24, 30, 32, 36, 40, 48, 64, 96, 128, 256];
 
-type Color = [u8; 3];
+type Point = (f32, f32);
+type Color = [f32; 3];
 
-/// 0〜1 の座標での凸多角形。
-fn polygon(image: &mut RgbaImage, points: &[(f32, f32)], color: Color) {
-    for y in 0..CANVAS {
-        for x in 0..CANVAS {
-            let (px, py) = (
-                (x as f32 + 0.5) / CANVAS as f32,
-                (y as f32 + 0.5) / CANVAS as f32,
-            );
-            let inside = points.iter().enumerate().all(|(i, &(ax, ay))| {
-                let (bx, by) = points[(i + 1) % points.len()];
-                (bx - ax) * (py - ay) - (by - ay) * (px - ax) >= 0.0
-            });
-            if inside {
-                image.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
-            }
+const ORANGE: [u32; 2] = [0xffb949, 0xe67c18];
+const GREEN: [u32; 2] = [0x8be08f, 0x46a04c];
+/// 小さいときの緑。棒が数画素の幅しかないので、明るい地でも薄く見えないよう少し濃くする。
+const SMALL_GREEN: [u32; 2] = [0x6fcf74, 0x3f9a46];
+
+/// 歯の数、歯の付け根までの半径、穴の半径。
+const TEETH: f32 = 8.0;
+const ROOT: f32 = 0.74;
+const HOLE: f32 = 0.44;
+
+/// 描く大きさに合わせた寸法。
+struct Shape {
+    /// 歯の先までの半径
+    tip: f32,
+    /// 歯の、付け根と先の幅の半分
+    tooth: (f32, f32),
+    /// 角の丸みの強さ（0 か 1）。小さいときは、丸めずに角を立てる
+    soft: f32,
+    /// 縦棒の幅の半分と、上端、色
+    bar: f32,
+    top: f32,
+    green: [u32; 2],
+    /// 輪の口の幅の半分
+    mouth: f32,
+}
+
+impl Shape {
+    fn new(size: u32) -> Self {
+        // 縦棒と口は画素の境目にそろえ、小さくても線がにじまないようにする
+        let pixel = 2.0 / size as f32;
+        let snap = |length: f32| (length / pixel).round().max(1.0) * pixel;
+        let bar = snap(0.15);
+        let small = size <= 24;
+        let tip = if small { 0.99 } else { 0.96 };
+        Self {
+            tip,
+            tooth: (0.19, if small { 0.17 } else { 0.145 }),
+            soft: if small { 0.0 } else { 1.0 },
+            bar,
+            top: -snap(tip),
+            green: if small { SMALL_GREEN } else { GREEN },
+            mouth: snap(0.29).max(bar + pixel),
         }
+    }
+
+    /// 歯車の輪。上の歯は縦棒が代わりになるので作らず、そこに口を開ける。
+    fn ring(&self, p: Point) -> f32 {
+        // いちばん近い歯が右を向くように回して考える
+        let step = TAU / TEETH;
+        let turn = (p.1.atan2(p.0) / step).round() * step;
+        let is_top = (turn + FRAC_PI_2).abs() < 0.01;
+        let mut ring = length(p) - ROOT;
+        if !is_top {
+            ring = smooth_min(ring, self.tooth(rotate(p, -turn)), 0.06 * self.soft);
+        }
+        ring = ring.max(HOLE - length(p));
+
+        // 口は、両隣の歯の付け根まで斜めに開ける。内側で縦棒とくっつかないよう、幅の下限も決める
+        let (sin, cos) = (FRAC_PI_4 - 0.27).sin_cos();
+        let x = p.0.abs();
+        let outside_mouth = if p.1 < 0.0 {
+            (x * cos + p.1 * sin).min(x - self.mouth)
+        } else {
+            1.0
+        };
+        smooth_max(ring, -outside_mouth, 0.05 * self.soft)
+    }
+
+    /// 右を向いた歯 1 枚。輪の中まで伸ばしておく。
+    fn tooth(&self, p: Point) -> f32 {
+        let round = 0.035 * self.soft;
+        let (base, end) = (self.tooth.0 - round, self.tooth.1 - round);
+        let inner = ROOT * 0.6;
+        let slope = (base - end) / (self.tip - ROOT);
+        let wide = base + slope * (ROOT - inner);
+        let tip = self.tip - round;
+        polygon(p, &[(inner, -wide), (tip, -end), (tip, end), (inner, wide)]) - round
+    }
+
+    /// 縦棒。絵の上端から中心まで。
+    fn bar(&self, p: Point) -> f32 {
+        let half = (self.bar, -self.top / 2.0);
+        rounded_rect(p, (0.0, self.top / 2.0), half, 0.06 * self.soft)
+    }
+
+    /// 1 点の色。
+    fn color_at(&self, p: Point) -> Ink {
+        let silhouette = |p: Point| self.ring(p).min(self.bar(p));
+        let mut ink = Ink::default();
+        // 明るい地でも輪郭が分かるよう、まわりと下に薄い影を敷く
+        ink.shadow(silhouette(p), 0.025, 0.5);
+        ink.shadow(silhouette((p.0, p.1 - 0.035)), 0.05, 0.4);
+        ink.solid(p, &|p| self.ring(p), ORANGE, (-0.9, 0.9), (0.055, 0.6, 0.5));
+        let edge = (0.055 * self.soft, 0.5, 0.4);
+        ink.solid(p, &|p| self.bar(p), self.green, (-0.95, 0.0), edge);
+        ink
     }
 }
 
-/// 上の縁が明るく下の縁が黒い、出っ張った面。
-fn raised(image: &mut RgbaImage, shape: &[(f32, f32)], edge: f32, colors: [Color; 3]) {
-    let [light, face, dark] = colors;
-    let shift = |dy: f32| -> Vec<(f32, f32)> { shape.iter().map(|&(x, y)| (x, y + dy)).collect() };
-    polygon(image, &shift(edge), dark);
-    polygon(image, shape, light);
-    // 面は上の縁のぶんだけ下げ、下にはみ出す部分を縮める
-    let top = shape.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-    let bottom = shape.iter().map(|p| p.1).fold(f32::MIN, f32::max);
-    let inner: Vec<(f32, f32)> = shape
-        .iter()
-        .map(|&(x, y)| (x, y + edge * (bottom - y) / (bottom - top)))
-        .collect();
-    polygon(image, &inner, face);
+/// 重ねていく途中の色と濃さ。
+#[derive(Default)]
+struct Ink {
+    color: Color,
+    alpha: f32,
 }
 
-fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> [(f32, f32); 4] {
-    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+impl Ink {
+    fn over(&mut self, color: Color, alpha: f32) {
+        let below = self.alpha * (1.0 - alpha);
+        self.alpha = alpha + below;
+        if self.alpha > 0.0 {
+            let blend = |i: usize| (color[i] * alpha + self.color[i] * below) / self.alpha;
+            self.color = [0, 1, 2].map(blend);
+        }
+    }
+
+    /// 縁から `distance` の場所の、ぼかした影。
+    fn shadow(&mut self, distance: f32, blur: f32, strength: f32) {
+        let t = ((distance + blur) / (2.0 * blur)).clamp(0.0, 1.0);
+        self.over([0.0; 3], strength * (1.0 - t * t * (3.0 - 2.0 * t)));
+    }
+
+    /// 上から下へ色の変わる、縁の丸い面。`edge` は縁の丸みの幅と、光の当たる側の明るさ・影になる側の暗さ。
+    fn solid(
+        &mut self,
+        p: Point,
+        shape: &dyn Fn(Point) -> f32,
+        colors: [u32; 2],
+        (top, bottom): (f32, f32),
+        (bevel, light, dark): (f32, f32, f32),
+    ) {
+        /// 光の来る向き（左上の手前）
+        const LIGHT: [f32; 3] = [-0.36, -0.76, 0.54];
+        const STEP: f32 = 0.002;
+
+        let distance = shape(p);
+        if distance > 0.0 {
+            return;
+        }
+        let [from, to] = colors.map(rgb);
+        let mut color = mix(from, to, (p.1 - top) / (bottom - top));
+        if -distance < bevel {
+            // 縁に近いほど、面が外へ傾いている
+            let tilt = 1.5 * (1.0 + distance / bevel);
+            let dx = shape((p.0 + STEP, p.1)) - shape((p.0 - STEP, p.1));
+            let dy = shape((p.0, p.1 + STEP)) - shape((p.0, p.1 - STEP));
+            let scale = tilt / length((dx, dy)).max(1e-6);
+            let (nx, ny) = (dx * scale, dy * scale);
+            let facing = nx * LIGHT[0] + ny * LIGHT[1] + LIGHT[2];
+            let shade = facing / (nx * nx + ny * ny + 1.0).sqrt() / LIGHT[2] - 1.0;
+            color = if shade > 0.0 {
+                mix(color, [1.0; 3], shade * light)
+            } else {
+                mix(color, [0.0; 3], -shade * dark)
+            };
+        }
+        self.over(color, 1.0);
+    }
 }
 
-fn draw() -> RgbaImage {
-    let mut image = RgbaImage::new(CANVAS, CANVAS);
-    // 地: ウィンドウの枠と、くぼんだ暗い面
-    raised(
-        &mut image,
-        &rect(0.02, 0.02, 0.98, 0.95),
-        0.03,
-        [[0x8e, 0x8a, 0x88], [0x4a, 0x48, 0x49], [0x10, 0x10, 0x10]],
-    );
-    polygon(
-        &mut image,
-        &rect(0.10, 0.11, 0.90, 0.88),
-        [0x1f, 0x1e, 0x1f],
-    );
-    // 後ろの札と手前の札
-    raised(
-        &mut image,
-        &rect(0.17, 0.17, 0.60, 0.50),
-        0.025,
-        [[0xc9, 0xc9, 0xc9], [0x8e, 0x8e, 0x8e], [0x0a, 0x0a, 0x0a]],
-    );
-    raised(
-        &mut image,
-        &rect(0.26, 0.27, 0.69, 0.60),
-        0.025,
-        [[0xf7, 0xcb, 0x80], [0xe7, 0x9c, 0x26], [0x41, 0x1f, 0x00]],
-    );
-    // プレイボタンの右向き矢印
-    raised(
-        &mut image,
-        &[
-            (0.38, 0.42),
-            (0.68, 0.42),
-            (0.86, 0.60),
-            (0.68, 0.78),
-            (0.38, 0.78),
-        ],
-        0.03,
-        [[0xa1, 0xfc, 0xa7], [0x5e, 0xb7, 0x63], [0x02, 0x18, 0x03]],
-    );
-    image
+fn rgb(hex: u32) -> Color {
+    [hex >> 16, hex >> 8, hex].map(|channel| (channel & 0xff) as f32 / 255.0)
+}
+
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn length(p: Point) -> f32 {
+    p.0.hypot(p.1)
+}
+
+fn rotate(p: Point, angle: f32) -> Point {
+    let (sin, cos) = angle.sin_cos();
+    (p.0 * cos - p.1 * sin, p.0 * sin + p.1 * cos)
+}
+
+/// 2 つの形を合わせる。`k` の幅で、境目をなめらかにつなぐ。
+fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 0.0 {
+        return a.min(b);
+    }
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k / 4.0
+}
+
+/// 2 つの形の重なるところ。
+fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+    -smooth_min(-a, -b, k)
+}
+
+fn rounded_rect(p: Point, center: Point, half: Point, radius: f32) -> f32 {
+    let x = (p.0 - center.0).abs() - half.0 + radius;
+    let y = (p.1 - center.1).abs() - half.1 + radius;
+    length((x.max(0.0), y.max(0.0))) + x.max(y).min(0.0) - radius
+}
+
+fn polygon(p: Point, points: &[Point]) -> f32 {
+    let mut distance = f32::MAX;
+    let mut inside = false;
+    for (i, &a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        let edge = (b.0 - a.0, b.1 - a.1);
+        let from = (p.0 - a.0, p.1 - a.1);
+        let t = (from.0 * edge.0 + from.1 * edge.1) / (edge.0 * edge.0 + edge.1 * edge.1);
+        let t = t.clamp(0.0, 1.0);
+        distance = distance.min(length((from.0 - edge.0 * t, from.1 - edge.1 * t)));
+        if (a.1 > p.1) != (b.1 > p.1) && from.0 < edge.0 * from.1 / edge.1 {
+            inside = !inside;
+        }
+    }
+    if inside { -distance } else { distance }
+}
+
+fn draw(size: u32) -> RgbaImage {
+    // 1 画素の中を細かく分けて平均し、輪郭をなめらかにする
+    let samples: u32 = if size <= 64 { 8 } else { 4 };
+    let shape = Shape::new(size);
+    RgbaImage::from_fn(size, size, |x, y| {
+        let mut sum = [0.0; 4];
+        for i in 0..samples * samples {
+            let at = |pixel: u32, sample: u32| {
+                let inside = (sample as f32 + 0.5) / samples as f32;
+                (pixel as f32 + inside) / size as f32 * 2.0 - 1.0
+            };
+            let Ink { color, alpha } = shape.color_at((at(x, i % samples), at(y, i / samples)));
+            for (sum, channel) in sum.iter_mut().zip(color) {
+                *sum += channel * alpha;
+            }
+            sum[3] += alpha;
+        }
+        let [r, g, b, alpha] = sum;
+        let channel = |sum: f32| (sum / alpha.max(1e-6) * 255.0).round() as u8;
+        let alpha = (alpha / (samples * samples) as f32 * 255.0).round() as u8;
+        Rgba([channel(r), channel(g), channel(b), alpha])
+    })
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let canvas = draw();
-    let resize = |size| imageops::resize(&canvas, size, size, FilterType::CatmullRom);
     let frames = SIZES
         .iter()
-        .map(|&size| IcoFrame::as_png(resize(size).as_raw(), size, size, ExtendedColorType::Rgba8))
+        .map(|&size| IcoFrame::as_png(draw(size).as_raw(), size, size, ExtendedColorType::Rgba8))
         .collect::<Result<Vec<_>, _>>()?;
     let ico = BufWriter::new(File::create(assets.join("icon.ico"))?);
     IcoEncoder::new(ico).encode_images(&frames)?;
-    resize(256).save(assets.join("icon.png"))?;
+    draw(256).save(assets.join("icon.png"))?;
     Ok(())
 }

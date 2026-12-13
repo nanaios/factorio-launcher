@@ -1164,6 +1164,7 @@ dependencies = [
  "factorio-launcher-core",
  "image",
  "rfd",
+ "winit",
  "winresource",
 ]
 

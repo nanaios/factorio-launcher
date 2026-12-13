@@ -365,8 +365,13 @@ Space Age を持っていない Steam 版では `data\` に `base` と `core` �
 - ほかのアプリから戻ってきたら、Mod とセーブを読み直す。再読み込みのボタンは置かない
 - 時間のかかる処理は別のスレッドで行う（`app/src/jobs.rs`）。終わるまで待つものは、進み具合の棒と「中止」のあるダイアログを出す
   （すぐに終わるときはちらつくので、0.25 秒たってから）
-- アプリのアイコン（`app/assets/icon.ico` と `icon.png`）は、重ねた札とプレイボタンの矢印を UI と同じ色で描いたもの。
-  `cargo run -p factorio-launcher --example make_icon` で作り直せる。実行ファイルには `app/build.rs` で埋め込む
+- アプリのアイコン（`app/assets/icon.ico` と `icon.png`）は、輪がそのまま電源マークになっているオレンジの歯車。上の歯 1 枚が
+  縦棒を兼ね、「プレイ」のボタンと同じ緑にする。`cargo run -p factorio-launcher --example make_icon` で作り直せる。
+  実行ファイルには `app/build.rs` で埋め込む
+  - 本物の Factorio のアイコンも（錆びた）オレンジの歯車で、タスクバーに並ぶ。口の開いた輪と緑の縦棒で見分けられるようにする。
+    縦棒を黒にすると、暗いタスクバーに溶けて見えなくなる
+  - 縮めると細い線がにじむので、大きさごとに描き、縦棒を画素の境目にそろえる。拡大率 125% と 150% の画面で使われる
+    20・30・36 なども入れてある。ウィンドウにも、埋め込んだものから拡大率に合う絵を選んで付ける（`app/src/main.rs`）
 
 ## 10. クレート構成
 
@@ -379,6 +384,7 @@ Space Age を持っていない Steam 版では `data\` に `base` と `core` �
 `serde` / `serde_json` / `toml`（設定とメタデータ）、`dirs`（`%APPDATA%` の場所）、`jiff`（日時）、
 `thiserror`（エラー型）、`winreg`（Windows のみ。Steam の場所）、`zip`（セーブ・Mod の読み取り）、`ureq`（Mod Portal・更新の確認）、
 `sha1`（ダウンロードの照合）、`trash`（ごみ箱に移す・戻す）、`image`（core はアイコンに選んだ画像の変換、app は表示する画像の読み込み）、`rfd`（ファイル選択ダイアログ。app のみ）、
+`winit`（ウィンドウのアイコン。app の Windows のみ。eframe が使っているものと同じ版）、
 `winresource`（アイコンの埋め込み。ビルド時のみ）、`tempfile`（テストのみ）
 
 ## 11. ロードマップ
