@@ -13,7 +13,7 @@ use std::{
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use factorio_launcher_core::{SaveFile, SaveHeader, portal::Portal, saves};
 
-/// 画面写真はこの大きさに収まるように縮める。一覧と詳細の両方に同じものを使う。
+/// 画面写真はこの大きさに収まるように縮める。
 const MAX_WIDTH: u32 = 640;
 const MAX_HEIGHT: u32 = 640;
 

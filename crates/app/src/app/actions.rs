@@ -387,7 +387,7 @@ impl LauncherApp {
         });
     }
 
-    /// 選択中のプロファイルの Mod に、新しいバージョンがないか裏で調べる。
+    /// 開いているプロファイルの Mod に、新しいバージョンがないか裏で調べる。
     pub(super) fn check_mod_updates(&mut self, profile: &Profile) {
         let (Some(factorio), Ok(mods)) = (self.factorio_version(), &self.mods) else {
             return;
@@ -490,13 +490,13 @@ impl LauncherApp {
         }
     }
 
-    /// 作ったプロファイルを選ぶ。
+    /// 作ったプロファイルを開く。
     pub(super) fn after_created(&mut self, result: Result<Profile>, tab: Tab) {
         self.reload_profiles();
         match result {
             Ok(profile) => {
                 self.tab = tab;
-                self.select(profile.id);
+                self.open_profile(profile.id);
             }
             Err(e) => self.report(e),
         }
@@ -508,14 +508,10 @@ impl LauncherApp {
             Ok(()) => {
                 self.reload_profiles();
                 let store = self.store.clone();
-                let id = profile.id.clone();
                 self.notify_trashed(
                     profile.name().to_owned(),
                     move || store.restore_from_trash(&profile),
-                    move |app| {
-                        app.reload_profiles();
-                        app.select(id);
-                    },
+                    Self::reload_profiles,
                 );
             }
             Err(Error::Trash { message, .. }) => {
