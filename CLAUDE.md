@@ -7,6 +7,7 @@ Factorio の Mod とセーブを「プロファイル」として管理し、直
 
 - `crates/core` (`factorio-launcher-core`): UI 非依存のロジック。ファイル操作・Mod Portal 通信・起動はここ。テストもここに書く
 - `crates/app` (`factorio-launcher`): egui の GUI。Factorio 風テーマと画面
+- `installer/`: Windows 版のインストーラーの定義（Inno Setup）と絵
 
 ## コマンド
 
@@ -25,7 +26,8 @@ cargo test --workspace
 - core に egui を持ち込まない
 - Factorio 本体の画像・アイコン・音声をリポジトリに入れない（見た目は色と形で寄せる）
 - 同梱フォント（Titillium Web）は Google Fonts のリポジトリから入れたもの。Factorio の `data/core/fonts` からはコピーしない。
-  フォントを足すときは OFL などのライセンス文も `crates/app/assets/fonts/` に置き、`release.yml` で zip に入れる
+  フォントを足すときは OFL などのライセンス文も `crates/app/assets/fonts/` に置き、`release.yml`（zip）と
+  `installer/factorio-launcher.iss` の両方に足す
 - 本物の `%APPDATA%\Factorio` を書き換える処理は、必ず開発用データフォルダで先に試す
 
 ## 開発時の注意
@@ -52,7 +54,11 @@ cargo test --workspace
 - Mod Portal のトークンは URL に入る。エラー・ログ・テストの出力に URL を出さない。サーバーのパスワードも出さない（`Server` の `Debug` は伏せてある）
 - 通信やファイルのコピーなど時間のかかる処理は、`app/src/jobs.rs` の `Job` で別のスレッドに出す
 - アイコンを変えるときは `crates/app/examples/make_icon.rs` を直して
-  `cargo run -p factorio-launcher --example make_icon` で作り直す
+  `cargo run -p factorio-launcher --example make_icon` で作り直す（インストーラーの絵も一緒にできる）
+- インストーラーは `cargo build --release` の後に `ISCC.exe installer\factorio-launcher.iss` で作る（`target/dist/` にできる）。
+  Claude から直接起動すると、`%LOCALAPPDATA%`・スタートメニュー・レジストリへの書き込みもずれるので、ターミナルパネルから動かす。
+  最後の画面からランチャーが起動するので、`FACTORIO_LAUNCHER_DATA_DIR` と `FACTORIO_LAUNCHER_MAIN_DIR` を一時フォルダに向けてから始める
+- eframe や wgpu を上げたときは、ランチャーを開いたままインストーラーで更新できるかも確かめる（DESIGN.md の 11 章）
 - `main` への push と PR で CI（fmt / clippy / test / build、Windows）が走る
-- `v*` タグの push で `release.yml` が Windows 版の zip を GitHub Release に上げる。タグを打つ前に `Cargo.toml` の
-  `workspace.package.version` を上げる
+- `v*` タグの push で `release.yml` が Windows 版のインストーラーと zip を GitHub Release に上げる。タグを打つ前に `Cargo.toml` の
+  `workspace.package.version` を上げる。`release.yml` か `installer/` を変えた PR では、公開せずに作るところまで動く

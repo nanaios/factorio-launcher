@@ -4,3 +4,8 @@
 FACTORIO_LAUNCHER_DATA_DIR = { value = "dev-data", relative = true }
 # 標準プロファイルは既存の Factorio のデータをそのまま使うので、こちらも本物の %APPDATA%\Factorio から離しておく。
 FACTORIO_LAUNCHER_MAIN_DIR = { value = "dev-data/main", relative = true }
+
+# 配布する実行ファイル（CI が MSVC 版の Rust で作る）に、VC++ のランタイムを含める。
+# 含めないと、Visual C++ 再頒布可能パッケージの入っていない PC では起動できない。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

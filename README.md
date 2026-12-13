@@ -27,8 +27,17 @@ Rust + [egui](https://github.com/emilk/egui) 製で、UI は Factorio のゲー�
 
 ## インストール
 
-[Releases](https://github.com/nanaios/factorio-launcher/releases) の zip を展開して `factorio-launcher.exe` を起動します。
-更新するときは、新しい zip の中身で上書きしてください。
+[Releases](https://github.com/nanaios/factorio-launcher/releases) から、名前が `-setup.exe` で終わるファイルをダウンロードして
+実行します。管理者の権限は要りません。入れた後は、スタートメニューの「Factorio Launcher」から起動します。
+
+- **「Windows によって PC が保護されました」と出たとき**: 「詳細情報」を押すと出る「実行」を押します。
+  インストーラーに発行元の署名を付けていないため、出ることがあります
+- **更新**: 新しいインストーラーを実行します。プロファイルはそのまま残ります
+- **アンインストール**: Windows の設定の「アプリ」から行います。プロファイル（Mod とセーブ）は消えずに
+  `%APPDATA%\factorio-launcher` に残ります。要らなければ、このフォルダも消してください
+
+インストールせずに使うときは、同じページの zip を展開して `factorio-launcher.exe` を起動します。更新するときは、
+新しい zip の中身で上書きしてください。プロファイルの置き場所は、インストールしたときと同じです。
 
 ## 使い方
 
@@ -100,6 +109,13 @@ cargo build --release                   # target/release/factorio-launcher.exe �
 本物の `%APPDATA%\Factorio` ではなく `dev-data/main/` を使います（`FACTORIO_LAUNCHER_MAIN_DIR`）。
 ビルドした exe を直接起動したときは `%APPDATA%\factorio-launcher` を使います。
 
+インストーラーは [Inno Setup](https://jrsoftware.org/isinfo.php) 6.6 以降で作ります。`cargo build --release` の後に
+次を実行すると、`target/dist/` にできます。
+
+```powershell
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\factorio-launcher.iss
+```
+
 開発時のチェック:
 
 ```sh
@@ -114,13 +130,15 @@ cargo test --workspace
 crates/
   core/   factorio-launcher-core  UI に依存しないロジック（プロファイル・Mod・セーブ・起動）
   app/    factorio-launcher       egui の GUI アプリ本体（Factorio 風テーマ）
+installer/                        Windows 版のインストーラーの定義（Inno Setup）
 docs/
   DESIGN.md                       設計メモとロードマップ
 ```
 
 ## リリース
 
-`v*` 形式のタグ（例: `v0.1.0`）を push すると、GitHub Actions が Windows 版をビルドして GitHub Release に添付します。
+`v*` 形式のタグ（例: `v0.1.0`）を push すると、GitHub Actions が Windows 版をビルドして、
+インストーラーと zip を GitHub Release に添付します。
 
 ## ライセンス
 

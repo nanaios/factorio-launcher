@@ -3,19 +3,22 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # 配布物の作り方を変えた PR では、公開せずに作るところまで試す。できたものは Artifacts から取れる
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "installer/**"
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   windows:
-    name: Windows 版を作って公開
+    name: Windows 版を作る
     runs-on: windows-latest
-    env:
-      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v7
 
@@ -24,32 +27,54 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: タグと Cargo.toml のバージョンが一致するか確認
+      - name: バージョンを調べる（タグなら、Cargo.toml と一致するかも確認）
         shell: pwsh
         run: |
           $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
           $ver = ($meta.packages | Where-Object name -eq 'factorio-launcher').version
-          if ("v$ver" -ne $env:TAG) {
-            throw "タグ $env:TAG と Cargo.toml のバージョン v$ver が一致しません"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$ver") {
+            throw "タグ $env:GITHUB_REF_NAME と Cargo.toml のバージョン v$ver が一致しません"
           }
+          "NAME=factorio-launcher-v$ver-windows-x64" >> $env:GITHUB_ENV
 
       - name: ビルド
         run: cargo build --release --locked -p factorio-launcher
 
+      # Inno Setup は、GitHub のランナーに最初から入っている
+      - name: インストーラーを作る
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp installer\factorio-launcher.iss'
+
       - name: zip にまとめる
         shell: pwsh
         run: |
-          $dir = "factorio-launcher-$env:TAG-windows-x64"
-          New-Item -ItemType Directory $dir | Out-Null
-          Copy-Item target/release/factorio-launcher.exe, README.md, LICENSE $dir
+          New-Item -ItemType Directory $env:NAME | Out-Null
+          Copy-Item target/release/factorio-launcher.exe, README.md, LICENSE $env:NAME
           # 実行ファイルに埋め込んだ Titillium Web のライセンス（OFL は同梱が条件）
-          Copy-Item crates/app/assets/fonts/OFL.txt "$dir/LICENSE-TitilliumWeb.txt"
-          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          Copy-Item crates/app/assets/fonts/OFL.txt "$env:NAME/LICENSE-TitilliumWeb.txt"
+          Compress-Archive -Path $env:NAME -DestinationPath "target/dist/$env:NAME.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: target/dist/
+          if-no-files-found: error
+
+  publish:
+    name: GitHub Release に上げる
+    needs: windows
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist
 
       - name: GitHub Release を作る
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create $env:TAG "factorio-launcher-$env:TAG-windows-x64.zip" `
-            --title $env:TAG --generate-notes
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
