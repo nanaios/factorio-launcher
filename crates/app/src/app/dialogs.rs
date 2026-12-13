@@ -73,6 +73,8 @@ pub(super) enum Dialog {
     },
     ProfileSettings {
         id: String,
+        /// 選んだ画像をアイコンにできなかった理由
+        icon_error: Option<String>,
     },
     PlayAnyway {
         profile: Profile,
@@ -216,6 +218,13 @@ impl Dialog {
         }
     }
 
+    pub fn profile_settings(profile: &Profile) -> Self {
+        Self::ProfileSettings {
+            id: profile.id.clone(),
+            icon_error: None,
+        }
+    }
+
     pub fn edit_server(profile: Profile, server: &Server) -> Self {
         Self::Server(ServerForm {
             profile,
@@ -284,7 +293,9 @@ impl LauncherApp {
             Dialog::Server(form) => server_dialog(ctx, form),
             Dialog::Copy { entry, from } => self.copy_dialog(ctx, entry, from),
             Dialog::Backups { selected } => self.backups_dialog(ctx, selected),
-            Dialog::ProfileSettings { id } => self.profile_settings_dialog(ctx, id),
+            Dialog::ProfileSettings { id, icon_error } => {
+                self.profile_settings_dialog(ctx, id, icon_error.as_deref())
+            }
             Dialog::PlayAnyway {
                 profile,
                 target,
@@ -589,7 +600,7 @@ impl LauncherApp {
     }
 
     /// コピー先のプロファイルを選ぶ。選んだらすぐにコピーする。
-    fn copy_dialog(&self, ctx: &egui::Context, entry: &PlayEntry, from: &str) -> Action {
+    fn copy_dialog(&mut self, ctx: &egui::Context, entry: &PlayEntry, from: &str) -> Action {
         let mut target = None;
         let title = format!("「{}」のコピー先", entry.name());
         let (back, close) = dialog(ctx, "copy", &title, 400.0, |ui| {
@@ -600,7 +611,10 @@ impl LauncherApp {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for profile in self.profiles.iter().filter(|p| p.id != from) {
-                            if widgets::profile_row(ui, &profile.id, profile.name()).clicked() {
+                            let row = widgets::profile_row(ui, profile.name(), |ui, rect| {
+                                self.images.paint_profile_icon(ui, rect, profile);
+                            });
+                            if row.clicked() {
                                 target = Some(profile.clone());
                             }
                         }

@@ -5,6 +5,7 @@
 //! ```text
 //! profiles/<id>/
 //!   profile.toml   名前や作成日時（ProfileMeta）
+//!   icon.png       アイコンにした画像（選んでいれば）
 //!   mods/          Mod と mod-list.json・mod-settings.dat
 //!   saves/
 //!   config/        起動用の config.ini（起動のたびに [path] を書き直す）
@@ -12,7 +13,7 @@
 //! ```
 //!
 //! ほかに、既存の Factorio のデータ（`%APPDATA%\Factorio`）をそのまま使う**標準プロファイル**が 1 つある。
-//! ランチャーが覚えておくもの（`profile.toml` と `backups/`）だけを `profiles/_standard/` に置き、
+//! ランチャーが覚えておくもの（`profile.toml`・`icon.png`・`backups/`）だけを `profiles/_standard/` に置き、
 //! Mod やセーブは元の場所のものを使う。
 
 use std::{
@@ -34,6 +35,7 @@ pub const STANDARD_ID: &str = "_standard";
 const STANDARD_NAME: &str = "標準の Factorio";
 
 const META_FILE: &str = "profile.toml";
+const ICON_FILE: &str = "icon.png";
 
 /// 複製のときにコピーしないもの。Factorio が実行中に作る一時ファイルやログ。
 const SKIP_ON_DUPLICATE: &[&str] = &[
@@ -93,9 +95,11 @@ pub struct Profile {
     pub id: String,
     /// Factorio が読み書きするフォルダ（write-data）
     pub dir: PathBuf,
-    /// ランチャーが `profile.toml` とバックアップを置くフォルダ。標準プロファイルのほかは `dir` と同じ
+    /// ランチャーが `profile.toml` とアイコンとバックアップを置くフォルダ。標準プロファイルのほかは `dir` と同じ
     pub launcher_dir: PathBuf,
     pub meta: ProfileMeta,
+    /// アイコンにした画像の更新日時。画像を選んでいなければ `None`
+    pub icon: Option<Timestamp>,
 }
 
 impl Profile {
@@ -122,6 +126,11 @@ impl Profile {
 
     pub fn backups_dir(&self) -> PathBuf {
         self.launcher_dir.join("backups")
+    }
+
+    /// アイコンにした画像。選んでいなければない。
+    pub fn icon_file(&self) -> PathBuf {
+        self.launcher_dir.join(ICON_FILE)
     }
 
     /// Factorio が書いたログ。一度も起動していなければない。
@@ -158,6 +167,7 @@ impl Profile {
             dir: dir.to_owned(),
             launcher_dir: dir.to_owned(),
             meta,
+            icon: icon_modified(dir),
         })
     }
 }
@@ -243,6 +253,7 @@ impl ProfileStore {
         Ok(Some(Profile {
             id: STANDARD_ID.to_owned(),
             dir: dir.clone(),
+            icon: icon_modified(&launcher_dir),
             launcher_dir,
             meta,
         }))
@@ -307,6 +318,7 @@ impl ProfileStore {
         }
         profile.meta.share_blueprints = source.meta.share_blueprints;
         profile.meta.servers = source.meta.servers.clone();
+        profile.icon = icon_modified(&profile.launcher_dir);
         profile.save_meta()?;
         Ok(profile)
     }
@@ -320,6 +332,17 @@ impl ProfileStore {
     pub fn rename(&self, profile: &mut Profile, new_name: &str) -> Result<()> {
         profile.meta.name = validate_name(new_name)?;
         profile.save_meta()
+    }
+
+    /// アイコンの画像を変える。`png` は [`crate::icon::from_file`] で作ったもの。`None` なら画像を外す。
+    pub fn set_icon(&self, profile: &mut Profile, png: Option<&[u8]>) -> Result<()> {
+        let path = profile.icon_file();
+        match png {
+            Some(png) => fs_util::write_atomic(&path, png)?,
+            None => fs_util::remove_file_if_exists(&path)?,
+        }
+        profile.icon = icon_modified(&profile.launcher_dir);
+        Ok(())
     }
 
     /// プロファイルのフォルダを、中身（セーブも含む）ごとごみ箱に移す。
@@ -370,6 +393,7 @@ impl ProfileStore {
                         launcher_dir: dir.clone(),
                         dir,
                         meta: ProfileMeta::new(name),
+                        icon: None,
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -378,6 +402,12 @@ impl ProfileStore {
         }
         unreachable!("u32 を使い切るほどプロファイルは作れない")
     }
+}
+
+/// アイコンの画像の更新日時。なければ `None`。
+fn icon_modified(launcher_dir: &Path) -> Option<Timestamp> {
+    let metadata = fs::metadata(launcher_dir.join(ICON_FILE)).ok()?;
+    Timestamp::try_from(metadata.modified().ok()?).ok()
 }
 
 /// 前後の空白を取り、空や長すぎる名前を弾く。
@@ -518,6 +548,31 @@ mod tests {
     }
 
     #[test]
+    fn icon_is_kept_with_the_profile() {
+        let (_tmp, store) = store();
+        let mut profile = store.create("Vanilla").unwrap();
+        assert_eq!(profile.icon, None);
+        store.set_icon(&mut profile, Some(b"one")).unwrap();
+        assert!(profile.icon.is_some());
+        assert_eq!(fs::read(profile.icon_file()).unwrap(), b"one");
+        assert_eq!(store.get("vanilla").unwrap(), profile);
+
+        // 複製にも付く。後から変えても、互いに影響しない
+        let mut copy = store.duplicate(&profile, "Copy").unwrap();
+        assert!(copy.icon.is_some());
+        assert_eq!(store.get("copy").unwrap(), copy);
+        store.set_icon(&mut copy, Some(b"two")).unwrap();
+        assert_eq!(fs::read(profile.icon_file()).unwrap(), b"one");
+
+        store.set_icon(&mut profile, None).unwrap();
+        assert_eq!(profile.icon, None);
+        assert!(!profile.icon_file().exists());
+        assert_eq!(store.get("vanilla").unwrap(), profile);
+        // 付いていないときに外しても、何も起きない
+        store.set_icon(&mut profile, None).unwrap();
+    }
+
+    #[test]
     fn delete_removes_folder() {
         let (_tmp, store) = store();
         let profile = store.create("Vanilla").unwrap();
@@ -538,6 +593,7 @@ mod tests {
             dir: outside.clone(),
             launcher_dir: outside.clone(),
             meta: ProfileMeta::new("x"),
+            icon: None,
         };
         assert!(matches!(store.delete(&fake), Err(Error::NotAProfileDir(_))));
         assert!(matches!(
@@ -584,6 +640,8 @@ mod tests {
         assert!(!store.dir().join(STANDARD_ID).exists(), "まだ何も書かない");
 
         // ランチャーが覚えておくものは、Factorio のフォルダには書かない
+        store.set_icon(&mut standard, Some(b"icon")).unwrap();
+        assert!(store.get(STANDARD_ID).unwrap().icon.is_some());
         store.rename(&mut standard, "いつもの").unwrap();
         assert!(!main.exists());
         assert!(standard.backups_dir().starts_with(store.dir()));

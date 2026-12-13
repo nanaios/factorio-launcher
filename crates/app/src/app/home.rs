@@ -77,12 +77,13 @@ impl LauncherApp {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     for profile in &self.profiles {
                         let tile = ProfileTile {
-                            id: &profile.id,
                             name: profile.name(),
                             playing: self.is_running(&profile.id),
                             can_play,
                         };
-                        let (tile, play) = tile.show(ui);
+                        let (tile, play) = tile.show(ui, |ui, rect| {
+                            self.images.paint_profile_icon(ui, rect, profile);
+                        });
                         let mut chosen = self.tile_menu(&tile, profile);
                         if play {
                             chosen = Some(TileAction::Play);
@@ -151,7 +152,7 @@ impl LauncherApp {
             },
             TileAction::PlayMainMenu => self.play(profile, LaunchTarget::MainMenu, false),
             TileAction::Settings => {
-                self.dialog = Some(Dialog::ProfileSettings { id: profile.id });
+                self.dialog = Some(Dialog::profile_settings(&profile));
             }
             // いつもの Factorio のフォルダには関係のないものも入っているので、要るものを選んでもらう
             TileAction::Duplicate if profile.is_standard() => self.open_import_dialog(None),
