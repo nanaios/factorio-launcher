@@ -13,9 +13,6 @@ pub struct Settings {
     /// 手動で指定した `factorio.exe`。`None` なら自動検出の結果を使う。
     pub factorio_exe: Option<PathBuf>,
 
-    /// 最後に選んでいたプロファイルの ID。
-    pub last_profile: Option<String>,
-
     /// 起動したときに、ランチャーの新しいバージョンがないか確かめる。
     pub check_updates: bool,
 }
@@ -24,7 +21,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             factorio_exe: None,
-            last_profile: None,
             check_updates: true,
         }
     }
@@ -70,7 +66,6 @@ mod tests {
         let path = tmp.path().join("launcher.toml");
         let settings = Settings {
             factorio_exe: Some(PathBuf::from(r"D:\Games\Factorio\bin\x64\factorio.exe")),
-            last_profile: Some("vanilla".into()),
             check_updates: false,
         };
         settings.save(&path).unwrap();
@@ -81,18 +76,17 @@ mod tests {
     fn unknown_and_missing_keys_are_tolerated() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("launcher.toml");
+        // `last_profile` は前のバージョンが書いていたもの
         std::fs::write(&path, "last_profile = \"a\"\nfuture_option = 1\n").unwrap();
         let settings = Settings::load(&path).unwrap();
-        assert_eq!(settings.last_profile.as_deref(), Some("a"));
-        assert_eq!(settings.factorio_exe, None);
-        assert!(settings.check_updates);
+        assert_eq!(settings, Settings::default());
     }
 
     #[test]
     fn broken_file_is_a_parse_error() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("launcher.toml");
-        std::fs::write(&path, "last_profile = ").unwrap();
+        std::fs::write(&path, "check_updates = ").unwrap();
         assert!(matches!(Settings::load(&path), Err(Error::Parse { .. })));
     }
 }

@@ -1,12 +1,13 @@
-//! 「セーブとサーバー」タブ。左に一覧、右に選んだものの詳細と操作を並べる。
+//! 「セーブとサーバー」タブ。左に名前の一覧、右に選んだものの画面写真を並べる。
 //!
-//! 外部サーバーもセーブと同じ一覧に、最後に遊んだ順で並べる。バックアップだけは別の一覧にする。
+//! 外部サーバーもセーブと同じ一覧に、最後に遊んだ順で並べる。
 //! 選んだものが、右下の「プレイ」で始まる（Factorio のセーブを読み込む画面と同じ）。
+//! ほかの操作は右クリックと「⋯」のメニューに置き、バックアップは別のダイアログに分ける。
 
 use std::path::PathBuf;
 
 use eframe::egui::{
-    Align, Label, Layout, Rect, Response, RichText, ScrollArea, Sense, TextStyle, Ui, vec2,
+    self, Label, Rect, Response, RichText, ScrollArea, Sense, TextStyle, Ui, Vec2, vec2,
 };
 use factorio_launcher_core::{
     PlayEntry, Profile, SaveFile, SaveHeader, Server, format, mods::ProfileMods, saves,
@@ -17,28 +18,22 @@ use crate::{
     icons::{self, Icon},
     skin::Backdrop,
     theme::{self, color},
-    widgets::{self, FButton, deep_panel, list_row, weak},
+    widgets::{self, FButton, deep_panel, list_row, menu_gap, menu_item, weak},
 };
 
-const ROW_HEIGHT: f32 = 58.0;
-/// 右の詳細の幅。ウィンドウの幅に合わせてこの範囲で変える。
-const DETAIL_WIDTH: std::ops::RangeInclusive<f32> = 284.0..=340.0;
-/// 詳細の、画面写真や目印の下に並ぶ文字とボタンの高さ。
-const BELOW_IMAGE: f32 = 160.0;
-/// 一覧の下のボタンの行と、その上の間。
-const LIST_BUTTONS: f32 = 28.0 + 12.0;
-/// 一覧と詳細の間。くぼみの縁が外側に 4 出る。
+const ROW_HEIGHT: f32 = 36.0;
+/// 一覧と画面写真の間。くぼみの縁が外側に 4 出る。
 const GAP: f32 = 12.0;
 
 /// 一覧の中の 1 つを指すもの。
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum EntryKey {
+pub(super) enum EntryKey {
     Save(PathBuf),
     Server(String),
 }
 
 impl EntryKey {
-    fn of(entry: &PlayEntry) -> Self {
+    pub fn of(entry: &PlayEntry) -> Self {
         match entry {
             PlayEntry::Save(save) => Self::Save(save.path.clone()),
             PlayEntry::Server(server) => Self::Server(server.address.clone()),
@@ -48,20 +43,15 @@ impl EntryKey {
 
 /// タブの状態。
 pub(super) struct SavesView {
-    /// セーブとサーバーの代わりに、バックアップを並べている
-    show_backups: bool,
     /// 選んだセーブかサーバー。ないか消えていれば先頭のものを使う
     selected: Option<EntryKey>,
-    selected_backup: Option<EntryKey>,
-    backups: Result<Vec<PlayEntry>, String>,
+    pub backups: Result<Vec<PlayEntry>, String>,
 }
 
 impl Default for SavesView {
     fn default() -> Self {
         Self {
-            show_backups: false,
             selected: None,
-            selected_backup: None,
             backups: Ok(Vec::new()),
         }
     }
@@ -89,490 +79,391 @@ impl SavesView {
 
     /// 登録したり変えたりしたサーバーを選ぶ。
     pub fn select_server(&mut self, address: String) {
-        self.select(EntryKey::Server(address));
-    }
-
-    fn select(&mut self, key: EntryKey) {
-        self.show_backups = false;
-        self.selected = Some(key);
+        self.selected = Some(EntryKey::Server(address));
     }
 }
 
-fn pick<'a>(list: &'a [PlayEntry], key: Option<&EntryKey>) -> Option<&'a PlayEntry> {
+pub(super) fn pick<'a>(list: &'a [PlayEntry], key: Option<&EntryKey>) -> Option<&'a PlayEntry> {
     list.iter()
         .find(|entry| Some(&EntryKey::of(entry)) == key)
         .or(list.first())
 }
 
-/// セーブの詳細のボタンで行った操作。
-enum SaveAction {
-    BackUp,
-    Restore,
-    CopyTo(Profile),
-    NewProfile,
-    MatchMods,
-    Delete,
+/// 一覧全体への操作（「⋯」と、一覧の空いたところの右クリックのメニュー）。
+pub(super) enum SavesAction {
+    AddServer,
+    Import,
+    Backups,
+    OpenFolder,
 }
 
-/// サーバーの詳細のボタンで行った操作。
-enum ServerAction {
+/// セーブやサーバーの 1 つに行う操作（行の右クリックのメニュー）。
+enum EntryAction {
+    Play,
+    BackUp,
     Edit,
-    CopyTo(Profile),
+    Copy,
     NewProfile,
     Delete,
 }
 
 impl LauncherApp {
+    pub(super) fn saves_menu(&self, ui: &mut Ui, profile: &Profile) -> Option<SavesAction> {
+        let mut action = None;
+        if menu_item(ui, true, "サーバーを追加") {
+            action = Some(SavesAction::AddServer);
+        }
+        // 標準プロファイルは取り込む元のフォルダそのもの
+        if !profile.is_standard()
+            && menu_item(ui, self.can_import(), "標準の Factorio から取り込む")
+        {
+            action = Some(SavesAction::Import);
+        }
+        menu_gap(ui);
+        let any_backup = !matches!(&self.saves_view.backups, Ok(list) if list.is_empty());
+        if menu_item(ui, any_backup, "バックアップ一覧") {
+            action = Some(SavesAction::Backups);
+        }
+        if menu_item(ui, true, "フォルダを開く") {
+            action = Some(SavesAction::OpenFolder);
+        }
+        action
+    }
+
+    pub(super) fn run_saves_action(&mut self, profile: &Profile, action: SavesAction) {
+        match action {
+            SavesAction::AddServer => self.open_add_server_dialog(profile.clone()),
+            SavesAction::Import => self.open_import_dialog(Some(profile.clone())),
+            SavesAction::Backups => self.dialog = Some(Dialog::Backups { selected: None }),
+            SavesAction::OpenFolder => {
+                // 標準プロファイルでは、一度も起動していないとまだない
+                let _ = std::fs::create_dir_all(profile.saves_dir());
+                self.open(&profile.saves_dir());
+            }
+        }
+    }
+
     pub(super) fn saves_tab(&mut self, ui: &mut Ui, profile: &Profile) {
-        let view = &self.saves_view;
-        let (list, key) = if view.show_backups {
-            (&view.backups, &view.selected_backup)
-        } else {
-            (&self.entries, &view.selected)
-        };
-        let list = match list {
+        let list = match &self.entries {
             Ok(list) => list.clone(),
             Err(e) => {
                 ui.colored_label(color::ERROR, e);
                 return;
             }
         };
-        let selected = pick(&list, key.as_ref()).cloned();
+        let selected = self.saves_view.chosen(&list).cloned();
 
         // くぼみの縁が下の面の余白に収まるよう、高さを少し残す
-        let height = (ui.available_height() - 4.0).max(60.0);
-        let detail_width =
-            (ui.available_width() * 0.5).clamp(*DETAIL_WIDTH.start(), *DETAIL_WIDTH.end());
-        let size = vec2(ui.available_width(), height);
-        let [mut left, mut right] = widgets::split(ui, size, detail_width, GAP);
-
-        let list_height = (height - LIST_BUTTONS).max(60.0);
-        self.entry_list(&mut left, profile, &list, selected.as_ref(), list_height);
-        self.list_buttons(&mut left, profile);
-        match selected {
-            Some(PlayEntry::Save(save)) => {
-                if let Some(action) = self.save_details(&mut right, profile, &save) {
-                    self.run_save_action(profile, &save, action);
-                }
-            }
-            Some(PlayEntry::Server(server)) => {
-                if let Some(action) = self.server_details(&mut right, profile, &server) {
-                    self.run_server_action(profile, server, action);
-                }
-            }
-            None => {}
-        }
-    }
-
-    fn entry_list(
-        &mut self,
-        ui: &mut Ui,
-        profile: &Profile,
-        list: &[PlayEntry],
-        selected: Option<&PlayEntry>,
-        height: f32,
-    ) {
-        let show_backups = self.saves_view.show_backups;
-        let mut play = None;
-        deep_panel(ui, Backdrop::Shallow, 0, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if list.is_empty() {
-                let size = vec2(ui.available_width(), height);
-                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                let icon = if show_backups {
-                    Icon::Archive
-                } else {
-                    Icon::Save
-                };
-                widgets::paint_empty(ui, rect, icon);
-                return;
-            }
-            ScrollArea::vertical()
-                .id_salt(show_backups)
-                .max_height(height)
-                .auto_shrink(false)
-                .show_rows(ui, ROW_HEIGHT, list.len(), |ui, rows| {
-                    for entry in &list[rows] {
-                        let row = self.entry_row(ui, entry, Some(entry) == selected);
-                        if !row.clicked() {
-                            continue;
-                        }
-                        let key = Some(EntryKey::of(entry));
-                        if show_backups {
-                            self.saves_view.selected_backup = key;
-                        } else {
-                            self.saves_view.selected = key;
-                            if row.double_clicked() && self.game.is_none() {
-                                play = Some(entry.target());
-                            }
-                        }
-                    }
-                });
-        });
-        if let Some(target) = play {
-            self.play(profile.clone(), target, false);
-        }
-    }
-
-    /// 一覧の下の、並べるものを足したり切り替えたりするボタン。
-    fn list_buttons(&mut self, ui: &mut Ui, profile: &Profile) {
-        ui.add_space(8.0);
-        // 狭いウィンドウでは、文字のボタンが並びきらない
-        let narrow = ui.available_width() < 340.0;
-        ui.horizontal(|ui| {
-            let add_server = FButton::new("サーバー").with_icon(Icon::Add);
-            if ui.add(add_server).clicked() {
-                self.open_add_server_dialog(profile.clone());
-            }
-            // 標準プロファイルは取り込む元のフォルダそのもの
-            let import = FButton::icon(Icon::Import, "標準の Factorio から取り込む");
-            if !profile.is_standard() && self.can_import() && ui.add(import).clicked() {
-                self.open_import_dialog(Some(profile.clone()));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let shown = self.saves_view.show_backups;
-                if ui.add(FButton::icon(Icon::Folder, "フォルダ")).clicked() {
-                    let dir = if shown {
-                        profile.backups_dir()
-                    } else {
-                        profile.saves_dir()
-                    };
-                    // バックアップのフォルダは、作るまでない
-                    let _ = std::fs::create_dir_all(&dir);
-                    self.open(&dir);
-                }
-                let backups = if narrow {
-                    FButton::icon(Icon::Archive, "バックアップ一覧")
-                } else {
-                    FButton::new("バックアップ一覧")
-                };
-                let backups = backups.selected(shown);
-                if ui.add(backups).clicked() {
-                    self.saves_view.show_backups = !shown;
-                }
-            });
-        });
-    }
-
-    /// 1 行。サーバーは、画面写真の代わりの目印で見分ける。
-    fn entry_row(&mut self, ui: &mut Ui, entry: &PlayEntry, selected: bool) -> Response {
-        let row = list_row(ui, ROW_HEIGHT, selected, entry.name());
-        let image = Rect::from_min_size(
-            row.rect.min + vec2(8.0, 6.0),
-            vec2((ROW_HEIGHT - 12.0) * 16.0 / 9.0, ROW_HEIGHT - 12.0),
+        let size = vec2(
+            ui.available_width(),
+            (ui.available_height() - 4.0).max(60.0),
         );
-        let detail = match entry {
-            PlayEntry::Save(save) => {
-                self.paint_save_image(ui, image, save);
-                let time = save.modified.map(format::relative_time);
-                let size = format::file_size(save.size);
-                format!("{}　·　{size}", time.unwrap_or_default())
+        let preview_width = if list.is_empty() { 0.0 } else { size.x * 0.5 };
+        let gap = if list.is_empty() { 0.0 } else { GAP };
+        let [mut left, mut right] = widgets::split(ui, size, preview_width, gap);
+
+        let mut list_action = None;
+        let mut entry_action = None;
+        let picked = deep_panel(&mut left, Backdrop::Shallow, 0, |ui| {
+            let background = widgets::list_background(ui, size.y);
+            widgets::context_menu(&background, |ui| {
+                list_action = self.saves_menu(ui, profile);
+            });
+            entry_list(ui, &list, selected.as_ref(), size.y, |ui, entry| {
+                if let Some(action) = self.entry_menu(ui, profile, entry) {
+                    entry_action = Some((entry.clone(), action));
+                }
+            })
+        })
+        .inner;
+        if let Some(entry) = &selected {
+            self.entry_preview(&mut right, entry);
+            if let PlayEntry::Save(save) = entry {
+                self.mods_mismatch(&mut right, profile, save);
             }
-            PlayEntry::Server(server) => {
-                widgets::paint_server_icon(ui, image);
-                let played = server.last_played_at;
-                played.map(format::relative_time).unwrap_or_default()
+        }
+
+        if let Some(picked) = picked {
+            self.saves_view.selected = Some(EntryKey::of(&picked.entry));
+            if picked.double && self.game.is_none() {
+                entry_action = Some((picked.entry, EntryAction::Play));
+            }
+        }
+        if let Some(action) = list_action {
+            self.run_saves_action(profile, action);
+        }
+        if let Some((entry, action)) = entry_action {
+            self.run_entry_action(profile, entry, action);
+        }
+    }
+
+    fn entry_menu(&self, ui: &mut Ui, profile: &Profile, entry: &PlayEntry) -> Option<EntryAction> {
+        let running = self.is_running(&profile.id);
+        let is_save = matches!(entry, PlayEntry::Save(_));
+        let mut action = None;
+        let mut item = |ui: &mut Ui, enabled, label, chosen| {
+            if menu_item(ui, enabled, label) {
+                action = Some(chosen);
             }
         };
-        let left = image.right() - row.rect.left() + 10.0;
-        row.text(
-            ui,
-            entry.name(),
-            theme::heading2_style(),
-            vec2(left, if detail.is_empty() { 18.0 } else { 8.0 }),
-            0.0,
-        );
-        let detail = RichText::new(detail).color(row.weak_color());
-        row.text(ui, detail, TextStyle::Small, vec2(left, 31.0), 0.0);
-        row.response
-    }
-
-    fn paint_save_image(&mut self, ui: &Ui, rect: Rect, save: &SaveFile) {
-        let loaded = self.images.save(save);
-        match loaded.as_ref().and_then(|l| l.texture.as_ref()) {
-            Some(texture) => widgets::paint_image_cover(ui, texture, rect),
-            None => widgets::paint_image_placeholder(ui, rect, loaded.is_none()),
+        item(ui, self.can_play(), "プレイ", EntryAction::Play);
+        menu_gap(ui);
+        if is_save {
+            item(ui, true, "バックアップ", EntryAction::BackUp);
+        } else {
+            item(ui, true, "編集", EntryAction::Edit);
         }
-    }
-
-    fn save_details(
-        &mut self,
-        ui: &mut Ui,
-        profile: &Profile,
-        save: &SaveFile,
-    ) -> Option<SaveAction> {
-        let rect = detail_image(ui, BELOW_IMAGE);
-        self.paint_save_image(ui, rect, save);
-        detail_name(ui, &save.name);
-        let header = self.images.save(save).and_then(|loaded| loaded.header);
-        let running = self.is_running(&profile.id);
-        let has_header = header.is_some() && self.active_install().is_some();
-        let mut action = None;
-        if let Some(header) = &header
-            && self.save_mods_summary(ui, header, has_header && !running)
-        {
-            action = Some(SaveAction::MatchMods);
-        }
-
-        // ボタンは下にそろえる
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(2.0);
-            if self.saves_view.show_backups {
-                match wide_and_delete(ui, FButton::confirm("復元"), true, true) {
-                    Some(Pressed::Wide) => action = Some(SaveAction::Restore),
-                    Some(Pressed::Delete) => action = Some(SaveAction::Delete),
-                    None => {}
-                }
-                return;
-            }
-            let create = FButton::new("新規プロファイル");
-            match wide_and_delete(ui, create, has_header, !running) {
-                Some(Pressed::Wide) => action = Some(SaveAction::NewProfile),
-                Some(Pressed::Delete) => action = Some(SaveAction::Delete),
-                None => {}
-            }
-            ui.horizontal(|ui| {
-                if half_button(ui, 2, FButton::new("バックアップ")).clicked() {
-                    action = Some(SaveAction::BackUp);
-                }
-                if let Some(target) = self.copy_button(ui, profile) {
-                    action = Some(SaveAction::CopyTo(target));
-                }
-            });
-        });
-        action
-    }
-
-    fn server_details(
-        &self,
-        ui: &mut Ui,
-        profile: &Profile,
-        server: &Server,
-    ) -> Option<ServerAction> {
-        let rect = detail_image(ui, BELOW_IMAGE);
-        widgets::paint_server_icon(ui, rect);
-        detail_name(ui, &server.name);
-        ui.horizontal(|ui| {
-            let has_password = !server.password.is_empty();
-            let lock = if has_password { 24.0 } else { 0.0 };
-            ui.scope(|ui| {
-                ui.set_max_width(ui.available_width() - lock);
-                ui.add(Label::new(weak(server.address.as_str())).truncate());
-            });
-            if has_password {
-                let (rect, lock) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                icons::paint(ui.painter(), rect, Icon::Lock, color::TEXT_WEAK);
-                lock.on_hover_text("パスワード");
-            }
-        });
-
-        let mut action = None;
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(2.0);
-            match wide_and_delete(ui, FButton::new("新規プロファイル"), true, true) {
-                Some(Pressed::Wide) => action = Some(ServerAction::NewProfile),
-                Some(Pressed::Delete) => action = Some(ServerAction::Delete),
-                None => {}
-            }
-            ui.horizontal(|ui| {
-                if half_button(ui, 2, FButton::new("編集")).clicked() {
-                    action = Some(ServerAction::Edit);
-                }
-                if let Some(target) = self.copy_button(ui, profile) {
-                    action = Some(ServerAction::CopyTo(target));
-                }
-            });
-        });
-        action
-    }
-
-    /// 「コピー」のボタン。押すとほかのプロファイルが並び、選ぶとすぐにコピーする。
-    fn copy_button(&self, ui: &mut Ui, current: &Profile) -> Option<Profile> {
-        let mut chosen = None;
         let has_target = self.profiles.len() > 1;
-        let button = FButton::new("コピー").opens_menu();
-        let button = ui
-            .add_enabled_ui(has_target, |ui| half_button(ui, 1, button))
-            .inner;
-        widgets::menu(&button, |ui| {
-            for profile in self.profiles.iter().filter(|p| p.id != current.id) {
-                if widgets::profile_row(ui, &profile.id, profile.name()).clicked() {
-                    chosen = Some(profile.clone());
-                }
-            }
-        });
-        chosen
+        item(ui, has_target, "コピー", EntryAction::Copy);
+        // セーブから作るときは、使っている Mod を調べるのに Factorio のバージョンが要る
+        let can_create = !is_save || self.active_install().is_some();
+        let create = EntryAction::NewProfile;
+        item(ui, can_create, "プロファイルを作る", create);
+        menu_gap(ui);
+        // 遊んでいる間は、書き込み途中のセーブを消さないようにする
+        item(ui, !(is_save && running), "削除", EntryAction::Delete);
+        action
     }
 
-    fn run_server_action(&mut self, profile: &Profile, server: Server, action: ServerAction) {
-        match action {
-            ServerAction::Edit => {
-                self.dialog = Some(Dialog::edit_server(profile.clone(), &server));
+    fn run_entry_action(&mut self, profile: &Profile, entry: PlayEntry, action: EntryAction) {
+        match (action, entry) {
+            (EntryAction::Play, entry) => self.play(profile.clone(), entry.target(), false),
+            (EntryAction::Copy, entry) => {
+                let from = profile.id.clone();
+                self.dialog = Some(Dialog::Copy { entry, from });
             }
-            ServerAction::CopyTo(mut target) => {
-                let copied = server
-                    .copy()
-                    .and_then(|server| self.store.add_server(&mut target, server));
-                self.copied(copied, &target);
+            (EntryAction::NewProfile, PlayEntry::Save(save)) => {
+                self.dialog = Some(Dialog::from_save(&save));
             }
-            ServerAction::NewProfile => {
+            (EntryAction::NewProfile, PlayEntry::Server(server)) => {
                 self.dialog = Some(Dialog::from_server(server));
             }
-            ServerAction::Delete => {
-                let mut profile = profile.clone();
-                if let Err(e) = self.store.remove_server(&mut profile, &server.address) {
-                    return self.show_error(e.to_string());
-                }
-                self.reload_profiles();
-                self.notify_removed(server.name.clone(), move |app| {
-                    if let Err(e) = app.store.add_server(&mut profile, server) {
-                        app.show_error(e.to_string());
-                    }
-                    app.reload_profiles();
-                });
-            }
-        }
-    }
-
-    /// コピーした後の反映。サーバーは profile.toml に入っているので、読み直さないと次に古いもので上書きしてしまう。
-    fn copied(&mut self, result: factorio_launcher_core::Result<()>, target: &Profile) {
-        self.reload_profiles();
-        match result {
-            Ok(()) => self.notify(format!("「{}」にコピーしました", target.name())),
-            Err(e) => self.show_error(e.to_string()),
-        }
-    }
-
-    /// セーブの Factorio のバージョンと、使っている Mod の数。プロファイルの Mod と違えば、合わせるボタンも出す。
-    /// 中身はホバーで見せる。合わせるボタンが押されたら `true`。
-    fn save_mods_summary(&self, ui: &mut Ui, header: &SaveHeader, can_match: bool) -> bool {
-        let count = header.mod_count();
-        let mods = if count == 0 {
-            "Mod なし".to_owned()
-        } else {
-            format!("Mod {count} 個")
-        };
-        let summary = ui.label(weak(format!("Factorio {}　·　{mods}", header.version)));
-        if count > 0 {
-            let list: Vec<String> = header
-                .mods
-                .iter()
-                .map(|(name, version)| format!("{name} {version}"))
-                .collect();
-            summary.on_hover_text(list.join("\n"));
-        }
-        let differences = match &self.mods {
-            Ok(mods) => mod_differences(header, mods),
-            Err(_) => Vec::new(),
-        };
-        if differences.is_empty() {
-            return false;
-        }
-        ui.horizontal(|ui| {
-            let text = format!("今の Mod と {} 個違います", differences.len());
-            ui.label(RichText::new(text).small().color(color::WARNING))
-                .on_hover_text(differences.join("\n"));
-            let button = FButton::new("合わせる").small();
-            ui.add_enabled(can_match, button).clicked()
-        })
-        .inner
-    }
-
-    fn run_save_action(&mut self, profile: &Profile, save: &SaveFile, action: SaveAction) {
-        match action {
-            SaveAction::BackUp => match saves::back_up(profile, save) {
+            (EntryAction::BackUp, PlayEntry::Save(save)) => match saves::back_up(profile, &save) {
                 Ok(_) => {
                     self.reload_saves();
                     self.notify("バックアップしました");
                 }
                 Err(e) => self.show_error(e.to_string()),
             },
-            // 戻したものを選んで見せるので、知らせは出さない
-            SaveAction::Restore => match saves::restore(profile, save) {
-                Ok(path) => {
-                    self.reload_saves();
-                    self.saves_view.select(EntryKey::Save(path));
-                }
-                Err(e) => self.show_error(e.to_string()),
-            },
-            SaveAction::CopyTo(target) => {
-                let copied = saves::copy_into(&save.path, &target.saves_dir());
-                self.copied(copied.map(|_| ()), &target);
+            (EntryAction::Edit, PlayEntry::Server(server)) => {
+                self.dialog = Some(Dialog::edit_server(profile.clone(), &server));
             }
-            SaveAction::NewProfile => {
-                self.dialog = Some(Dialog::from_save(save));
+            (EntryAction::Delete, PlayEntry::Save(save)) => self.delete_save(save),
+            (EntryAction::Delete, PlayEntry::Server(server)) => {
+                self.delete_server(profile.clone(), server);
             }
-            SaveAction::MatchMods => {
-                self.match_mods_to_save(profile.clone(), save.path.clone());
+            // メニューに出さない組み合わせ
+            (EntryAction::BackUp, PlayEntry::Server(_))
+            | (EntryAction::Edit, PlayEntry::Save(_)) => {}
+        }
+    }
+
+    /// セーブかバックアップをごみ箱に移す。確認は出さず、元に戻せるようにする。
+    pub(super) fn delete_save(&mut self, save: SaveFile) {
+        if let Err(e) = saves::delete(&save) {
+            return self.show_error(e.to_string());
+        }
+        self.reload_saves();
+        let name = save.name.clone();
+        let restore = move || saves::undelete(&save);
+        self.notify_trashed(name, restore, Self::reload_saves);
+    }
+
+    fn delete_server(&mut self, mut profile: Profile, server: Server) {
+        if let Err(e) = self.store.remove_server(&mut profile, &server.address) {
+            return self.show_error(e.to_string());
+        }
+        self.reload_profiles();
+        self.notify_removed(server.name.clone(), move |app| {
+            if let Err(e) = app.store.add_server(&mut profile, server) {
+                app.show_error(e.to_string());
             }
-            SaveAction::Delete => {
-                if let Err(e) = saves::delete(save) {
-                    return self.show_error(e.to_string());
-                }
+            app.reload_profiles();
+        });
+    }
+
+    /// バックアップを `saves/` に戻して選ぶ。一覧を見れば分かるので、知らせは出さない。
+    pub(super) fn restore_backup(&mut self, backup: &SaveFile) {
+        let Some(profile) = self.selected_profile().cloned() else {
+            return;
+        };
+        match saves::restore(&profile, backup) {
+            Ok(path) => {
                 self.reload_saves();
-                let name = save.name.clone();
-                let save = save.clone();
-                self.notify_trashed(name, move || saves::undelete(&save), Self::reload_saves);
+                self.saves_view.selected = Some(EntryKey::Save(path));
             }
+            Err(e) => self.show_error(e.to_string()),
+        }
+    }
+
+    /// セーブかサーバーを、ほかのプロファイルにコピーする。
+    pub(super) fn copy_entry(&mut self, entry: &PlayEntry, mut target: Profile) {
+        let copied = match entry {
+            PlayEntry::Save(save) => saves::copy_into(&save.path, &target.saves_dir()).map(|_| ()),
+            PlayEntry::Server(server) => server
+                .copy()
+                .and_then(|server| self.store.add_server(&mut target, server)),
+        };
+        // サーバーは profile.toml に入っているので、読み直さないと次に古いもので上書きしてしまう
+        self.reload_profiles();
+        match copied {
+            Ok(()) => self.notify(format!("「{}」にコピーしました", target.name())),
+            Err(e) => self.show_error(e.to_string()),
+        }
+    }
+
+    /// 選んだものの画面写真。サーバーは目印とアドレス。細かいことはホバーで見せる。
+    pub(super) fn entry_preview(&mut self, ui: &mut Ui, entry: &PlayEntry) {
+        // ウィンドウが低いときは縮めて、下に 1 行を残す
+        let width = ui.available_width();
+        let height = (width * 9.0 / 16.0)
+            .min(ui.available_height() - 40.0)
+            .max(40.0);
+        let (rect, image) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        match entry {
+            PlayEntry::Save(save) => {
+                let loaded = self.images.save(save);
+                match loaded.as_ref().and_then(|l| l.texture.as_ref()) {
+                    Some(texture) => widgets::paint_image_cover(ui, texture, rect),
+                    None => widgets::paint_image_placeholder(ui, rect, loaded.is_none()),
+                }
+                let header = loaded.and_then(|loaded| loaded.header);
+                image.on_hover_text(save_details(save, header.as_deref()));
+            }
+            PlayEntry::Server(server) => {
+                widgets::paint_server_icon(ui, rect);
+                if server.name != server.address {
+                    ui.add(Label::new(weak(server.address.as_str())).truncate());
+                }
+            }
+        }
+    }
+
+    /// セーブの Mod がプロファイルと違うときだけ、その数と「合わせる」を出す。何が違うかはホバーで見せる。
+    fn mods_mismatch(&mut self, ui: &mut Ui, profile: &Profile, save: &SaveFile) {
+        let Some(header) = self.images.save(save).and_then(|loaded| loaded.header) else {
+            return;
+        };
+        let differences = match &self.mods {
+            Ok(mods) => mod_differences(&header, mods),
+            Err(_) => Vec::new(),
+        };
+        if differences.is_empty() {
+            return;
+        }
+        let can_match = self.active_install().is_some() && !self.is_running(&profile.id);
+        let clicked = ui
+            .horizontal(|ui| {
+                let text = format!("今の Mod と {} 個違います", differences.len());
+                ui.label(RichText::new(text).small().color(color::WARNING))
+                    .on_hover_text(shorten(differences).join("\n"));
+                let button = FButton::new("合わせる").small();
+                ui.add_enabled(can_match, button).clicked()
+            })
+            .inner;
+        if clicked {
+            self.match_mods_to_save(profile.clone(), save.path.clone());
         }
     }
 }
 
-/// 詳細の上の、画面写真や目印を描く場所。ウィンドウが低いときは縮めて、`below` の高さを下に残す。
-fn detail_image(ui: &mut Ui, below: f32) -> Rect {
-    let width = ui.available_width();
-    let height = (width * 9.0 / 16.0)
-        .min(ui.available_height() - below)
-        .max(40.0);
-    ui.allocate_exact_size(vec2(width, height), Sense::hover())
-        .0
+/// 一覧で押されたもの。
+pub(super) struct Picked {
+    pub entry: PlayEntry,
+    pub double: bool,
 }
 
-fn detail_name(ui: &mut Ui, name: &str) {
-    ui.add_space(4.0);
-    ui.add(
-        Label::new(
-            RichText::new(name)
-                .text_style(theme::heading2_style())
-                .color(color::HEADING),
-        )
-        .truncate(),
-    );
-}
-
-/// 横に並べるボタンの 1 つ。`remaining` は、自分も含めてこの行に残っている数。
-fn half_button(ui: &mut Ui, remaining: u8, button: FButton) -> Response {
-    let gaps = ui.spacing().item_spacing.x * f32::from(remaining - 1);
-    let width = (ui.available_width() - gaps) / f32::from(remaining);
-    ui.add(button.min_size(vec2(width, 28.0)))
-}
-
-/// [`wide_and_delete`] で押されたほう。
-enum Pressed {
-    Wide,
-    Delete,
-}
-
-/// 残りの幅いっぱいのボタンと、右端の削除ボタン。
-fn wide_and_delete(
+/// 名前と日時だけの一覧。行の右クリックで `menu` の中身を開く。右クリックでも、その行を選ぶ。
+pub(super) fn entry_list(
     ui: &mut Ui,
-    wide: FButton,
-    wide_enabled: bool,
-    delete_enabled: bool,
-) -> Option<Pressed> {
-    let mut pressed = None;
-    ui.horizontal(|ui| {
-        let width = ui.available_width() - 28.0 - ui.spacing().item_spacing.x;
-        let wide = wide.min_size(vec2(width, 28.0));
-        if ui.add_enabled(wide_enabled, wide).clicked() {
-            pressed = Some(Pressed::Wide);
+    list: &[PlayEntry],
+    selected: Option<&PlayEntry>,
+    height: f32,
+    mut menu: impl FnMut(&mut Ui, &PlayEntry),
+) -> Option<Picked> {
+    if list.is_empty() {
+        let size = vec2(ui.available_width(), height);
+        let (_, rect) = ui.allocate_space(size);
+        widgets::paint_empty(ui, rect, Icon::Save);
+        return None;
+    }
+    let mut picked = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ScrollArea::vertical()
+        .max_height(height)
+        .auto_shrink(false)
+        .show_rows(ui, ROW_HEIGHT, list.len(), |ui, rows| {
+            for entry in &list[rows] {
+                let row = entry_row(ui, entry, Some(entry) == selected);
+                if row.clicked() || row.secondary_clicked() {
+                    picked = Some(Picked {
+                        entry: entry.clone(),
+                        double: row.double_clicked(),
+                    });
+                }
+                widgets::context_menu(&row, |ui| menu(ui, entry));
+            }
+        });
+    picked
+}
+
+/// 1 行。左に名前、右に最後に遊んだのがどれくらい前か。サーバーには目印を添える。
+fn entry_row(ui: &mut Ui, entry: &PlayEntry, selected: bool) -> Response {
+    let row = list_row(ui, ROW_HEIGHT, selected, entry.name());
+    let (time, is_server) = match entry {
+        PlayEntry::Save(save) => (save.modified, false),
+        PlayEntry::Server(server) => (server.last_played_at, true),
+    };
+    let time = time.map(format::relative_time).unwrap_or_default();
+    let time = RichText::new(time).color(row.weak_color());
+    let right = row.text_right(ui, time, TextStyle::Small, 9.0);
+    let icon_width = if is_server { 24.0 } else { 0.0 };
+    let end = row.text(
+        ui,
+        entry.name(),
+        theme::heading2_style(),
+        vec2(10.0, 6.0),
+        right + 8.0 + icon_width,
+    );
+    if is_server {
+        let center = egui::pos2(end + 16.0, row.rect.center().y);
+        let square = Rect::from_center_size(center, Vec2::splat(15.0));
+        icons::paint(ui.painter(), square, Icon::Server, row.weak_color());
+    }
+    row.response
+}
+
+/// 画面写真のホバーで見せる、セーブの細かいこと。
+fn save_details(save: &SaveFile, header: Option<&SaveHeader>) -> String {
+    let mut lines = vec![save.name.clone()];
+    let time = save.modified.map(format::local_datetime);
+    let size = format::file_size(save.size);
+    lines.push(
+        time.into_iter()
+            .chain([size])
+            .collect::<Vec<_>>()
+            .join("　·　"),
+    );
+    if let Some(header) = header {
+        lines.push(format!("Factorio {}", header.version));
+        if header.mod_count() > 0 {
+            lines.push(String::new());
+            let mods = header.mods.iter();
+            let mods = mods.map(|(name, version)| format!("{name} {version}"));
+            lines.extend(shorten(mods.collect()));
         }
-        let delete = FButton::icon(Icon::Trash, "削除").red();
-        if ui.add_enabled(delete_enabled, delete).clicked() {
-            pressed = Some(Pressed::Delete);
-        }
-    });
-    pressed
+    }
+    lines.join("\n")
+}
+
+/// ホバーの中身が画面からはみ出さないよう、長い一覧の残りを数だけにする。
+fn shorten(mut lines: Vec<String>) -> Vec<String> {
+    const MAX: usize = 16;
+    if lines.len() > MAX {
+        let rest = lines.split_off(MAX - 1).len();
+        lines.push(format!("ほか {rest} 個"));
+    }
+    lines
 }
 
 /// セーブが使っている Mod と、プロファイルで有効な Mod の違い。
@@ -603,4 +494,18 @@ fn mod_differences(header: &SaveHeader, mods: &ProfileMods) -> Vec<String> {
         }
     }
     differences
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lists_are_shortened() {
+        let lines = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+        assert_eq!(shorten(lines(16)), lines(16));
+        let short = shorten(lines(40));
+        assert_eq!(short.len(), 16);
+        assert_eq!(short[15], "ほか 25 個");
+    }
 }

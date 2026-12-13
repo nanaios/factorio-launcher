@@ -6,7 +6,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, FontId, Frame, Id, InnerResponse, Layout, Margin, Painter, Pos2,
     Rect, Response, RichText, Role, Sense, Shape, Stroke, TextEdit, TextStyle, TextWrapMode, Ui,
     Vec2, ViewportCommand, Widget, WidgetInfo, WidgetText, emath::GuiRounding as _,
-    layers::ShapeIdx, pos2, vec2,
+    layers::ShapeIdx, pos2, text::LayoutJob, vec2,
 };
 use factorio_launcher_core::profile::STANDARD_ID;
 
@@ -116,12 +116,11 @@ pub fn heading(ui: &mut Ui, text: impl Into<String>) -> Response {
 }
 
 /// クリーム色の太字の大見出し（Factorio の heading-1。ウィンドウの題名など）。
-pub fn title(ui: &mut Ui, text: impl Into<String>) -> Response {
-    ui.label(
-        RichText::new(text)
-            .text_style(TextStyle::Heading)
-            .color(color::HEADING),
-    )
+pub fn title(ui: &mut Ui, text: impl Into<String>) {
+    let text = RichText::new(text)
+        .text_style(TextStyle::Heading)
+        .color(color::HEADING);
+    ui.add(egui::Label::new(text).truncate());
 }
 
 /// 灰色の補足の文字。
@@ -147,7 +146,7 @@ enum ButtonShape {
 #[must_use = "ui.add(...) で配置する"]
 pub struct FButton {
     text: WidgetText,
-    /// 文字の左に添える絵
+    /// 文字の代わりの絵
     icon: Option<Icon>,
     /// 押すと一覧が開くことを表す、文字の右の ▼
     opens_menu: bool,
@@ -157,13 +156,12 @@ pub struct FButton {
     shape: ButtonShape,
     min_size: Vec2,
     text_style: TextStyle,
-    /// 切り替えボタンなら、選ばれているかどうか
-    selected: Option<bool>,
+    enabled: bool,
 }
 
 /// [`FButton::small`] の高さ。
 const SMALL_BUTTON_HEIGHT: f32 = 24.0;
-/// ボタンの絵と文字の間。
+/// ボタンの文字と ▼ の間。
 const ICON_GAP: f32 = 6.0;
 
 impl FButton {
@@ -177,7 +175,7 @@ impl FButton {
             shape: ButtonShape::Rect,
             min_size: vec2(80.0, 28.0),
             text_style: TextStyle::Button,
-            selected: None,
+            enabled: true,
         }
     }
 
@@ -207,18 +205,10 @@ impl FButton {
         }
     }
 
-    /// 赤くする（絵だけの削除ボタン）。
-    pub fn red(self) -> Self {
+    /// 緑にする（絵だけのプレイ・更新のボタン）。
+    pub fn green(self) -> Self {
         Self {
-            skin: &skin::RED_BUTTON,
-            ..self
-        }
-    }
-
-    /// 文字の左に絵を添える。
-    pub fn with_icon(self, icon: Icon) -> Self {
-        Self {
-            icon: Some(icon),
+            skin: &skin::GREEN_BUTTON,
             ..self
         }
     }
@@ -245,12 +235,9 @@ impl FButton {
         }
     }
 
-    /// 切り替えボタンにする。選ばれていれば押されたままの見た目になる。
-    pub fn selected(self, selected: bool) -> Self {
-        Self {
-            selected: Some(selected),
-            ..self
-        }
+    /// 偽なら押せなくする（[`dialog_buttons`] に渡すときなど、`add_enabled` を使えない場所用）。
+    pub fn enabled(self, enabled: bool) -> Self {
+        Self { enabled, ..self }
     }
 
     /// ダイアログの左下に置く、左向きの矢印の大きなボタンにする。
@@ -289,7 +276,10 @@ impl FButton {
 }
 
 impl Widget for FButton {
-    fn ui(self, ui: &mut Ui) -> Response {
+    fn ui(mut self, ui: &mut Ui) -> Response {
+        if !std::mem::replace(&mut self.enabled, true) {
+            return ui.add_enabled(false, self);
+        }
         let is_dialog = self.shape != ButtonShape::Rect;
         let galley = self.text.into_galley(
             ui,
@@ -310,10 +300,9 @@ impl Widget for FButton {
         let icon_size = (height * 0.57).round();
         let arrow_size = (height * 0.4).round();
         let text_width = galley.size().x;
-        let gap = if text_width > 0.0 { ICON_GAP } else { 0.0 };
-        let icon_width = self.icon.map_or(0.0, |_| icon_size + gap);
+        let icon_width = self.icon.map_or(0.0, |_| icon_size);
         let arrow_width = if self.opens_menu {
-            arrow_size + gap
+            arrow_size + ICON_GAP
         } else {
             0.0
         };
@@ -321,17 +310,15 @@ impl Widget for FButton {
         let width = (content_width + 2.0 * padding + tip).max(self.min_size.x);
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         let name = self.name.as_deref();
-        response.widget_info(|| WidgetInfo {
-            selected: self.selected,
-            ..WidgetInfo::labeled(Role::Button, ui.is_enabled(), name.unwrap_or(galley.text()))
+        response.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, ui.is_enabled(), name.unwrap_or(galley.text()))
         });
 
         if ui.is_rect_visible(rect) {
             let ppp = ui.pixels_per_point();
             let rect = rect.round_to_pixels(ppp);
             let enabled = ui.is_enabled();
-            let pressed =
-                enabled && (self.selected == Some(true) || response.is_pointer_button_down_on());
+            let pressed = enabled && response.is_pointer_button_down_on();
             // キーボード（Tab キー）でフォーカスしたときもホバーと同じ見た目にして、場所が分かるようにする
             let hovered = enabled && (response.hovered() || response.has_focus());
             let face = if !enabled {
@@ -454,10 +441,15 @@ pub fn drag_filler(ui: &mut Ui, size: Vec2, moves_window: bool) -> Rect {
 // タイトルバー
 
 /// 題名 + つまみの縦縞 + 右端の部品。`moves_window` が真なら、縦縞でウィンドウを動かせる。
-pub fn title_bar(ui: &mut Ui, text: &str, moves_window: bool, add_right: impl FnOnce(&mut Ui)) {
+pub fn title_bar(
+    ui: &mut Ui,
+    moves_window: bool,
+    add_title: impl FnOnce(&mut Ui),
+    add_right: impl FnOnce(&mut Ui),
+) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        title(ui, text);
+        add_title(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             add_right(ui);
             let width = ui.available_width();
@@ -499,12 +491,14 @@ impl TabbedPane {
         }
     }
 
-    /// タブを横に並べる。押されたら `current` を書き換えて `true` を返す。
+    /// タブを横に並べ、同じ行の右端に `add_right` の部品を置く。
+    /// タブが押されたら `current` を書き換えて `true` を返す。
     pub fn tabs<T: PartialEq + Copy>(
         &mut self,
         ui: &mut Ui,
         current: &mut T,
         tabs: &[(T, &str)],
+        add_right: impl FnOnce(&mut Ui),
     ) -> bool {
         let mut changed = false;
         let row = ui.horizontal(|ui| {
@@ -517,6 +511,10 @@ impl TabbedPane {
                     changed = true;
                 }
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(12.0);
+                add_right(ui);
+            });
         });
         self.tabs_bottom = row.response.rect.bottom();
         changed
@@ -722,15 +720,54 @@ pub fn dropdown<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, options: &[(T
     changed
 }
 
-/// ボタンを押すと開く一覧。[`list_row`] を並べる。
+// ---------------------------------------------------------------------------
+// メニュー
+
+/// メニューの幅。いちばん長い項目が収まるようにする。
+const MENU_WIDTH: f32 = 236.0;
+
+/// ボタンを押すと開くメニュー。[`menu_item`] や [`list_row`] を並べる。
 pub fn menu(button: &Response, add: impl FnOnce(&mut Ui)) {
-    egui::Popup::menu(button)
-        .frame(Frame::NONE.fill(color::FRAME).inner_margin(4))
-        .show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_width(button.rect.width().max(200.0));
-            add(ui);
-        });
+    show_menu(egui::Popup::menu(button), add);
+}
+
+/// 右クリックした場所に開くメニュー。[`menu_item`] を並べる。
+pub fn context_menu(response: &Response, add: impl FnOnce(&mut Ui)) {
+    show_menu(egui::Popup::context_menu(response), add);
+}
+
+fn show_menu(popup: egui::Popup<'_>, add: impl FnOnce(&mut Ui)) {
+    let frame = Frame::NONE
+        .fill(color::FRAME)
+        .stroke(Stroke::new(1.0, Color32::BLACK))
+        .shadow(popup.ctx().global_style().visuals.popup_shadow)
+        .inner_margin(4);
+    popup.frame(frame).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.set_width(MENU_WIDTH);
+        add(ui);
+    });
+}
+
+/// メニューの項目。選ばれたら `true`。`enabled` が偽なら、薄く出して選べなくする。
+pub fn menu_item(ui: &mut Ui, enabled: bool, label: &str) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
+        let row = list_row(ui, 30.0, false, label);
+        let text = if enabled {
+            row.text_color()
+        } else {
+            color::DIALOG_BUTTON_TEXT_DISABLED
+        };
+        let label = RichText::new(label).color(text);
+        row.text(ui, label, TextStyle::Body, vec2(10.0, 5.0), 0.0);
+        row.response.clicked()
+    })
+    .inner
+}
+
+/// メニューの項目のまとまりの間を空ける。
+pub fn menu_gap(ui: &mut Ui) {
+    ui.add_space(6.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -797,7 +834,7 @@ fn text_edit_with_margin(
 }
 
 // ---------------------------------------------------------------------------
-// プロファイルのアイコンとリスト項目
+// プロファイルのアイコンと、リストの項目・タイル
 
 /// ID から決まるアイコンの色。
 fn icon_color(id: &str) -> Color32 {
@@ -839,6 +876,12 @@ pub fn paint_profile_icon(ui: &Ui, rect: Rect, id: &str, name: &str) {
     painter.text(center, Align2::CENTER_CENTER, &letter, font, color::TEXT);
 }
 
+/// 一覧の空いたところの右クリックを受ける場所。一覧のくぼみいっぱいに、行より先に置く。
+pub fn list_background(ui: &mut Ui, height: f32) -> Response {
+    let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+    ui.interact(rect, ui.scope_id().with("background"), Sense::click())
+}
+
 /// リストの 1 行。地だけを描き、中身は呼び出した側で重ねる。
 pub struct ListRow {
     pub rect: Rect,
@@ -849,12 +892,16 @@ pub struct ListRow {
 
 /// リストの 1 行の場所を取って地を描く。`label` は読み上げ用。
 pub fn list_row(ui: &mut Ui, height: f32, selected: bool, label: &str) -> ListRow {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    list_item(ui, vec2(ui.available_width(), height), selected, label)
+}
+
+fn list_item(ui: &mut Ui, size: Vec2, selected: bool, label: &str) -> ListRow {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, ui.is_enabled(), selected, label));
     let rect = rect.round_to_pixels(ui.pixels_per_point());
-    // 行の中のボタンに乗っている間も、行をホバーの見た目にしておく
-    let hovered = ui.is_enabled() && (response.contains_pointer() || response.has_focus());
+    // 行の中のボタンに乗っている間と、右クリックのメニューを開いている間も、行をホバーの見た目にしておく
+    let hovered = ui.is_enabled()
+        && (response.contains_pointer() || response.has_focus() || response.context_menu_opened());
     let face: &Face = match (selected, hovered) {
         (true, true) => &skin::LIST_ITEM_SELECTED_HOVERED,
         (true, false) => &skin::LIST_ITEM_SELECTED,
@@ -912,6 +959,28 @@ impl ListRow {
             ui.painter().galley(pos, galley, self.text_color());
         }
         end
+    }
+
+    /// 行の右端にそろえて、上から `top` の位置に 1 行の文字を描く。文字の左端までの、右端からの幅を返す。
+    pub fn text_right(
+        &self,
+        ui: &Ui,
+        text: impl Into<RichText>,
+        style: TextStyle,
+        top: f32,
+    ) -> f32 {
+        let galley = WidgetText::from(text.into()).into_galley(
+            ui,
+            Some(TextWrapMode::Extend),
+            f32::INFINITY,
+            style,
+        );
+        let width = galley.size().x;
+        if width > 0.0 && ui.is_rect_visible(self.rect) {
+            let pos = self.rect.right_top() + vec2(-width - 10.0, top);
+            ui.painter().galley(pos, galley, self.text_color());
+        }
+        width + 10.0
     }
 
     /// 行の右端から、縦の中央にそろえて部品を並べる。
@@ -1001,35 +1070,99 @@ pub fn paint_drop_target(painter: &Painter, rect: Rect) {
     icons::paint(painter, square, Icon::Add, color::HOVER);
 }
 
-/// プロファイル一覧の 1 行（Factorio のリストの項目）。
-#[must_use = "ui.add(...) で配置する"]
-pub struct ProfileItem<'a> {
+/// タイルの大きさと、その中のアイコンの大きさ。
+const TILE_SIZE: Vec2 = vec2(168.0, 176.0);
+const TILE_ICON: f32 = 96.0;
+
+/// プロファイルのタイル。大きなアイコンと名前だけを見せる。
+#[must_use = "show で配置する"]
+pub struct ProfileTile<'a> {
     pub id: &'a str,
     pub name: &'a str,
-    /// 名前の下の 1 行。空なら名前だけを中央に置く
-    pub detail: String,
-    pub selected: bool,
+    /// Factorio が動いている
+    pub playing: bool,
+    /// 乗っている間に、プレイボタンを出す
+    pub can_play: bool,
 }
 
-impl Widget for ProfileItem<'_> {
-    fn ui(self, ui: &mut Ui) -> Response {
-        let height = 52.0;
-        let row = list_row(ui, height, self.selected, self.name);
-        if ui.is_rect_visible(row.rect) {
-            let icon =
-                Rect::from_min_size(row.rect.min + vec2(10.0, 10.0), Vec2::splat(height - 20.0));
-            paint_profile_icon(ui, icon, self.id, self.name);
-            let left = height;
-            let top = if self.detail.is_empty() { 16.0 } else { 7.0 };
-            row.text(ui, self.name, theme::heading2_style(), vec2(left, top), 0.0);
-            let detail = RichText::new(&self.detail).color(row.weak_color());
-            row.text(ui, detail, TextStyle::Small, vec2(left, 28.0), 0.0);
+impl ProfileTile<'_> {
+    /// タイルを描く。戻り値の 2 つ目は、プレイボタンが押されたかどうか。
+    pub fn show(self, ui: &mut Ui) -> (Response, bool) {
+        let tile = list_item(ui, TILE_SIZE, false, self.name);
+        if !ui.is_rect_visible(tile.rect) {
+            return (tile.response, false);
         }
-        row.response
+        let icon = tile_icon_rect(tile.rect);
+        paint_profile_icon(ui, icon, self.id, self.name);
+        if self.playing {
+            let band = icon.with_min_y(icon.bottom() - 26.0);
+            ui.painter()
+                .rect_filled(band, 0.0, Color32::from_black_alpha(200));
+            ui.painter().text(
+                band.center(),
+                Align2::CENTER_CENTER,
+                "プレイ中",
+                TextStyle::Small.resolve(ui.style()),
+                color::SUCCESS,
+            );
+        }
+
+        // 長い名前は 2 行まで
+        let mut name = LayoutJob::simple(
+            self.name.to_owned(),
+            theme::heading2_style().resolve(ui.style()),
+            tile.text_color(),
+            tile.rect.width() - 16.0,
+        );
+        name.wrap.max_rows = 2;
+        name.halign = Align::Center;
+        let galley = ui.painter().layout_job(name);
+        let top = pos2(tile.rect.center().x, icon.bottom() + 8.0);
+        ui.painter().galley(top, galley, tile.text_color());
+
+        let mut play = false;
+        if tile.highlighted && self.can_play {
+            let size = Vec2::splat(36.0);
+            let button = Rect::from_min_size(icon.max - size + vec2(8.0, 8.0), size);
+            let play_button = FButton::icon(Icon::Play, "プレイ").green().min_size(size);
+            // タイルの並びに影響しないよう、別の `Ui` に置く
+            let mut corner = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(tile.response.id)
+                    .max_rect(button),
+            );
+            play = corner.add(play_button).clicked();
+        }
+        (tile.response, play)
     }
 }
 
-/// メニューに並べる、プロファイルの 1 行。
+fn tile_icon_rect(tile: Rect) -> Rect {
+    let center = pos2(tile.center().x, tile.top() + 18.0 + TILE_ICON / 2.0);
+    Rect::from_center_size(center, Vec2::splat(TILE_ICON))
+}
+
+/// 新しく作るタイル。プロファイルのアイコンと同じ大きさの枠に「＋」を描く。`name` はホバーしたときに出す。
+pub fn add_tile(ui: &mut Ui, name: &str) -> Response {
+    let tile = list_item(ui, TILE_SIZE, false, name);
+    if ui.is_rect_visible(tile.rect) {
+        let icon = tile_icon_rect(tile.rect).round_to_pixels(ui.pixels_per_point());
+        let color = if tile.highlighted {
+            color::TEXT_ON_LIGHT
+        } else {
+            color::TEXT_WEAK
+        };
+        let mut corners = skin::rect_points(icon.shrink(1.0)).to_vec();
+        corners.push(corners[0]);
+        let stroke = Stroke::new(2.0, color);
+        ui.painter()
+            .extend(Shape::dashed_line(&corners, stroke, 8.0, 6.0));
+        icons::paint(ui.painter(), icon.shrink(30.0), Icon::Add, color);
+    }
+    tile.response.on_hover_text(name)
+}
+
+/// 選ぶ一覧に並べる、プロファイルの 1 行。
 pub fn profile_row(ui: &mut Ui, id: &str, name: &str) -> Response {
     const HEIGHT: f32 = 36.0;
     let row = list_row(ui, HEIGHT, false, name);
@@ -1078,7 +1211,8 @@ pub fn toast<R>(
     let size = vec2(place.width().max(MIN_WIDTH), place.height());
     egui::Area::new(Id::unique("toast"))
         .fixed_pos(place.min)
-        .order(egui::Order::Foreground)
+        // ダイアログを開いたままでも「元に戻す」を押せるよう、その手前に出す
+        .order(egui::Order::Tooltip)
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let rect = rect.round_to_pixels(ui.pixels_per_point());
@@ -1123,7 +1257,7 @@ pub fn dialog<R>(
         .show(ctx, |ui| {
             frame_panel(ui, |ui| {
                 ui.set_width(width);
-                title_bar(ui, title, false, |_| {});
+                title_bar(ui, false, |ui| self::title(ui, title), |_| {});
                 ui.add_space(6.0);
                 add(ui)
             })

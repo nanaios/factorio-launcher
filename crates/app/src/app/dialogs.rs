@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Key, Label, ScrollArea, Sense, TextStyle, Ui, Vec2, vec2};
 use factorio_launcher_core::{
-    FactorioInstall, InstallSource, LaunchTarget, Profile, SaveFile, Server, format,
+    FactorioInstall, InstallSource, LaunchTarget, PlayEntry, Profile, SaveFile, Server, format,
     import::ImportOptions,
     mods::{Plan, ProfileMods, cache::CacheUsage},
     os,
@@ -12,14 +12,18 @@ use factorio_launcher_core::{
     profile, server, update,
 };
 
-use super::{CHECK_APP, LauncherApp, Tab, actions::PlanTarget};
+use super::{
+    CHECK_APP, LauncherApp, Tab,
+    actions::PlanTarget,
+    saves_tab::{EntryKey, entry_list, pick},
+};
 use crate::{
     icons::Icon,
     skin::Backdrop,
     theme::color,
     widgets::{
         self, FButton, checkbox, deep_panel, dialog, dialog_body, dialog_buttons, form_row,
-        heading, list_row, password_field, progress_bar, text_field, weak,
+        heading, list_row, menu_gap, menu_item, password_field, progress_bar, text_field, weak,
     },
 };
 
@@ -58,6 +62,18 @@ pub(super) enum Dialog {
         form: NameForm,
     },
     Server(ServerForm),
+    /// セーブかサーバーを、どのプロファイルにコピーするか
+    Copy {
+        entry: PlayEntry,
+        /// コピー元のプロファイルの ID
+        from: String,
+    },
+    Backups {
+        selected: Option<EntryKey>,
+    },
+    ProfileSettings {
+        id: String,
+    },
     PlayAnyway {
         profile: Profile,
         target: LaunchTarget,
@@ -151,7 +167,7 @@ pub(super) struct SettingsForm {
 }
 
 /// ダイアログでの操作の結果。描画が終わってから反映する。
-enum Action {
+pub(super) enum Action {
     Keep,
     Close,
     /// 閉じてから行う
@@ -161,15 +177,15 @@ enum Action {
 }
 
 impl Action {
-    fn run(f: impl FnOnce(&mut LauncherApp) + 'static) -> Self {
+    pub fn run(f: impl FnOnce(&mut LauncherApp) + 'static) -> Self {
         Self::Run(Box::new(f))
     }
 
-    fn keep_and(f: impl FnOnce(&mut LauncherApp) + 'static) -> Self {
+    pub fn keep_and(f: impl FnOnce(&mut LauncherApp) + 'static) -> Self {
         Self::KeepAnd(Box::new(f))
     }
 
-    fn close_or_keep(close: bool) -> Self {
+    pub fn close_or_keep(close: bool) -> Self {
         if close { Self::Close } else { Self::Keep }
     }
 }
@@ -266,6 +282,9 @@ impl LauncherApp {
                 disable,
             } => plan_dialog(ctx, target, plan, enable, disable),
             Dialog::Server(form) => server_dialog(ctx, form),
+            Dialog::Copy { entry, from } => self.copy_dialog(ctx, entry, from),
+            Dialog::Backups { selected } => self.backups_dialog(ctx, selected),
+            Dialog::ProfileSettings { id } => self.profile_settings_dialog(ctx, id),
             Dialog::PlayAnyway {
                 profile,
                 target,
@@ -391,23 +410,20 @@ impl LauncherApp {
             dialog_body(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 form_row(ui, "Factorio", |ui| {
-                    if let Some(choice) = self.install_list(ui) {
-                        action = Action::keep_and(|app| app.use_factorio(choice));
-                    }
-                    if ui.add(FButton::new("ほかの場所")).clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .set_title("factorio.exe")
-                            .add_filter("factorio.exe", &["exe"])
-                            .pick_file()
-                    {
-                        match FactorioInstall::from_exe(&path, InstallSource::Manual) {
-                            Ok(install) => {
-                                form.error = None;
-                                let exe = Some(install.exe);
-                                action = Action::keep_and(|app| app.use_factorio(exe));
-                            }
-                            Err(e) => form.error = Some(e.to_string()),
+                    match self.install_menu(ui) {
+                        Some(InstallChoice::Found(exe)) => {
+                            form.error = None;
+                            action = Action::keep_and(|app| app.use_factorio(exe));
                         }
+                        Some(InstallChoice::Browse) => match browse_factorio() {
+                            Some(Ok(exe)) => {
+                                form.error = None;
+                                action = Action::keep_and(|app| app.use_factorio(Some(exe)));
+                            }
+                            Some(Err(e)) => form.error = Some(e),
+                            None => {}
+                        },
+                        None => {}
                     }
                     if let Some(error) = &form.error {
                         ui.colored_label(color::ERROR, error);
@@ -424,16 +440,6 @@ impl LauncherApp {
                                 action = Action::run(LauncherApp::play_to_log_in);
                             }
                         }
-                    });
-                });
-                form_row(ui, "データフォルダ", |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.add(FButton::icon(Icon::Folder, "開く")).clicked() {
-                            let root = self.data_dir.root().to_owned();
-                            action = Action::keep_and(move |app| app.open(&root));
-                        }
-                        let path = self.data_dir.root().display().to_string();
-                        ui.add(Label::new(weak(path)).truncate());
                     });
                 });
                 form_row(ui, "Mod のキャッシュ", |ui| {
@@ -454,6 +460,14 @@ impl LauncherApp {
                             });
                         }
                     });
+                });
+                form_row(ui, "データ", |ui| {
+                    let root = self.data_dir.root();
+                    let open = ui.add(FButton::new("フォルダ"));
+                    if open.on_hover_text(root.display().to_string()).clicked() {
+                        let root = root.to_owned();
+                        action = Action::keep_and(move |app| app.open(&root));
+                    }
                 });
                 form_row(ui, "ランチャー", |ui| {
                     ui.horizontal(|ui| {
@@ -490,9 +504,8 @@ impl LauncherApp {
         }
     }
 
-    /// 見つかった Factorio の一覧。選び直されたら、設定に入れる値（自動なら `None`）を返す。
-    fn install_list(&self, ui: &mut Ui) -> Option<Option<PathBuf>> {
-        const ROW: f32 = 32.0;
+    /// 使っている Factorio を出すボタン。押すと、見つかったものと「ほかの場所」が並ぶ。
+    fn install_menu(&self, ui: &mut Ui) -> Option<InstallChoice> {
         if let Some(exe) = &self.settings.factorio_exe
             && self.manual_install.is_none()
         {
@@ -500,30 +513,37 @@ impl LauncherApp {
             let text = format!("{} が見つかりません", exe.display());
             ui.colored_label(color::WARNING, text);
         }
-        let active = self.active_install()?;
+        let Some(active) = self.active_install() else {
+            let choose = ui.add(FButton::new("場所を選ぶ"));
+            return choose.clicked().then_some(InstallChoice::Browse);
+        };
         let detected = self.detected.iter();
         let manual = self
             .manual_install
             .iter()
             .filter(|manual| !self.detected.iter().any(|d| d.exe == manual.exe));
         let mut chosen = None;
-        deep_panel(ui, Backdrop::Shallow, 0, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+        let button = ui.add(FButton::new(active.summary()).opens_menu());
+        widgets::menu(&button, |ui| {
             for install in detected.chain(manual) {
                 let selected = active.exe == install.exe;
                 let summary = install.summary();
-                let row = list_row(ui, ROW, selected, &summary);
-                row.text(ui, &summary, TextStyle::Body, vec2(10.0, 6.0), 0.0);
-                let response = row
-                    .response
-                    .on_hover_text(install.exe.display().to_string());
-                if response.clicked() && !selected {
+                let row = list_row(ui, 30.0, selected, &summary);
+                row.text(ui, &summary, TextStyle::Body, vec2(10.0, 5.0), 0.0);
+                let path = install.exe.display().to_string();
+                if row.response.on_hover_text(path).clicked() && !selected {
                     // いちばん先に見つかるものは、場所を覚えずに毎回探す
                     let automatic = self.detected.first().is_some_and(|d| d.exe == install.exe);
-                    chosen = Some((!automatic).then(|| install.exe.clone()));
+                    let exe = (!automatic).then(|| install.exe.clone());
+                    chosen = Some(InstallChoice::Found(exe));
                 }
             }
+            menu_gap(ui);
+            if menu_item(ui, true, "ほかの場所を選ぶ") {
+                chosen = Some(InstallChoice::Browse);
+            }
         });
+        button.on_hover_text(active.exe.display().to_string());
         chosen
     }
 
@@ -545,7 +565,9 @@ impl LauncherApp {
 
     pub(super) fn play_to_log_in(&mut self) {
         self.portal_view = None;
-        if let Some(profile) = self.selected_profile().cloned() {
+        // 最初の画面の設定からも来るので、開いているものがなければ標準の Factorio で起動する
+        let profile = self.selected_profile().or(self.profiles.first());
+        if let Some(profile) = profile.cloned() {
             self.play(profile, LaunchTarget::MainMenu, true);
         }
     }
@@ -565,6 +587,102 @@ impl LauncherApp {
         }
         Action::close_or_keep(ok || close)
     }
+
+    /// コピー先のプロファイルを選ぶ。選んだらすぐにコピーする。
+    fn copy_dialog(&self, ctx: &egui::Context, entry: &PlayEntry, from: &str) -> Action {
+        let mut target = None;
+        let title = format!("「{}」のコピー先", entry.name());
+        let (back, close) = dialog(ctx, "copy", &title, 400.0, |ui| {
+            deep_panel(ui, Backdrop::Frame, 0, |ui| {
+                ScrollArea::vertical()
+                    .max_height(320.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for profile in self.profiles.iter().filter(|p| p.id != from) {
+                            if widgets::profile_row(ui, &profile.id, profile.name()).clicked() {
+                                target = Some(profile.clone());
+                            }
+                        }
+                    });
+            });
+            dialog_back(ui)
+        });
+        match target {
+            Some(target) => {
+                let entry = entry.clone();
+                Action::run(move |app| app.copy_entry(&entry, target))
+            }
+            None => Action::close_or_keep(back || close),
+        }
+    }
+
+    /// セーブのバックアップの一覧。選んだものを元に戻す。
+    fn backups_dialog(&mut self, ctx: &egui::Context, selected: &mut Option<EntryKey>) -> Action {
+        const HEIGHT: f32 = 300.0;
+        let list = match &self.saves_view.backups {
+            Ok(list) => list.clone(),
+            Err(e) => return error_dialog(ctx, e),
+        };
+        let current = pick(&list, selected.as_ref()).cloned();
+        let mut action = Action::Keep;
+        let ((back, restore), close) = dialog(ctx, "backups", "バックアップ", 780.0, |ui| {
+            dialog_body(ui, |ui| {
+                let size = vec2(ui.available_width(), HEIGHT);
+                let [mut left, mut right] = widgets::split(ui, size, size.x * 0.46, 12.0);
+                let picked = deep_panel(&mut left, Backdrop::Shallow, 0, |ui| {
+                    entry_list(ui, &list, current.as_ref(), HEIGHT, |ui, entry| {
+                        if let PlayEntry::Save(save) = entry
+                            && menu_item(ui, true, "削除")
+                        {
+                            let save = save.clone();
+                            action = Action::keep_and(move |app| app.delete_save(save));
+                        }
+                    })
+                })
+                .inner;
+                if let Some(picked) = picked {
+                    *selected = Some(EntryKey::of(&picked.entry));
+                }
+                if let Some(entry) = &current {
+                    self.entry_preview(&mut right, entry);
+                }
+            });
+            let restore = FButton::confirm("復元").enabled(current.is_some());
+            dialog_buttons(ui, Some(FButton::new("戻る")), restore)
+        });
+        match current {
+            Some(PlayEntry::Save(save)) if restore => {
+                Action::run(move |app| app.restore_backup(&save))
+            }
+            _ if back || close => Action::Close,
+            _ => action,
+        }
+    }
+}
+
+/// 設定で選ばれた Factorio。
+enum InstallChoice {
+    /// 見つかっていたもの。`None` なら自動で見つけたものを使う
+    Found(Option<PathBuf>),
+    /// ほかの場所にあるものを選ぶ
+    Browse,
+}
+
+/// factorio.exe を選んでもらう。使えないものなら、その理由を返す。
+fn browse_factorio() -> Option<Result<PathBuf, String>> {
+    let path = rfd::FileDialog::new()
+        .set_title("factorio.exe")
+        .add_filter("factorio.exe", &["exe"])
+        .pick_file()?;
+    let install = FactorioInstall::from_exe(&path, InstallSource::Manual);
+    Some(install.map(|i| i.exe).map_err(|e| e.to_string()))
+}
+
+/// 決定するボタンのないダイアログの、下の行の「戻る」。押されたら `true`。
+fn dialog_back(ui: &mut Ui) -> bool {
+    ui.add_space(8.0);
+    ui.add(FButton::new("戻る").back()).clicked()
 }
 
 /// 名前を入力するダイアログ。決定されたら `on_submit` で結果を作る。

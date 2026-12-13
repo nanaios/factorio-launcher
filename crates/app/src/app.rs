@@ -1,7 +1,8 @@
 //! ランチャーの画面と状態。
 //!
-//! 左にプロファイル一覧、右に選んだプロファイルの詳細（Mod / セーブ / 設定のタブ）、
-//! 右下にプレイボタンを置く（CurseForge のインスタンス画面に相当）。
+//! プロファイルのタイルが並ぶ最初の画面（`home`）、開いたプロファイルの画面（`profile_view`）、
+//! Mod を探す画面（`portal_view`）を切り替える。1 つの画面にはその場で要るものだけを置き、
+//! ほかの操作は右クリックと「⋯」のメニュー、たまにしか使わないものはダイアログに分ける。
 //!
 //! 使い方や仕組みの説明は画面に書かず、README に書く（DESIGN.md の 9 章）。
 //!
@@ -9,9 +10,11 @@
 
 mod actions;
 mod dialogs;
+mod home;
 mod mods_tab;
 mod portal_view;
-mod profile_tab;
+mod profile_settings;
+mod profile_view;
 mod saves_tab;
 
 use std::{
@@ -22,12 +25,12 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align, CentralPanel, Frame, Label, LayerId, Layout, Margin, OpenUrl, Panel, Rect,
-    RichText, ScrollArea, Sense, Ui, vec2,
+    self, Align, CentralPanel, Event, Key, Label, LayerId, Layout, Margin, OpenUrl, Panel,
+    PointerButton, Popup, RawInput, Rect, Sense, Ui, vec2,
 };
 use factorio_launcher_core::{
-    APP_NAME, DataDir, FactorioInstall, GameProcess, InstallSource, LaunchTarget, MainData,
-    PlayEntry, Profile, ProfileStore, Settings, Version, factorio, format,
+    DataDir, FactorioInstall, GameProcess, InstallSource, MainData, PlayEntry, Profile,
+    ProfileStore, Settings, Version, factorio,
     mods::{ModCache, ProfileMods},
     os,
     portal::{Catalog, Portal},
@@ -38,25 +41,26 @@ use crate::{
     icons::{self, Icon},
     images::Images,
     jobs::Job,
-    skin::Backdrop,
     theme::{self, color},
-    widgets::{self, FButton, ProfileItem, TabbedPane, deep_panel, weak},
+    widgets::{self, FButton},
 };
 
 use dialogs::Dialog;
 use portal_view::PortalView;
-use profile_tab::Rename;
+use profile_settings::Rename;
 use saves_tab::SavesView;
 
 /// ランチャーの更新を裏で調べる処理の名前。
 const CHECK_APP: &str = "更新の確認";
 
-/// 詳細のタブ。
+/// 下の行のボタンの高さ。
+const BOTTOM_BUTTON_HEIGHT: f32 = 40.0;
+
+/// プロファイルの画面のタブ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
-    Mods,
     Saves,
-    Settings,
+    Mods,
 }
 
 /// 動いている Factorio。終了は裏で待つ。
@@ -92,11 +96,12 @@ pub struct LauncherApp {
     main: Option<MainData>,
 
     profiles: Vec<Profile>,
+    /// 開いているプロファイル。`None` なら最初の画面を出す
     selected: Option<String>,
-    /// 選択中のプロファイルのセーブとサーバー・Mod（選択を変えたときに読み直す）
+    /// 開いているプロファイルのセーブとサーバー・Mod（開いたときに読み直す）
     entries: Result<Vec<PlayEntry>, String>,
     mods: Result<ProfileMods, String>,
-    /// 選択中のプロファイルの Mod の、Mod Portal にある新しいバージョン
+    /// 開いているプロファイルの Mod の、Mod Portal にある新しいバージョン
     mod_updates: HashMap<String, Version>,
     mod_filter: String,
     saves_view: SavesView,
@@ -106,6 +111,7 @@ pub struct LauncherApp {
     images: Images,
     /// Mod Portal の一覧。一度読んだら閉じても持っておく
     catalog: Option<Arc<Catalog>>,
+    /// Mod を探す画面。`None` なら開いていない
     portal_view: Option<PortalView>,
     dialog: Option<Dialog>,
     /// 終わるまで操作を止めて、進み具合を見せる処理
@@ -113,13 +119,17 @@ pub struct LauncherApp {
     background: Vec<Job>,
     game: Option<RunningGame>,
     toast: Option<Toast>,
-    /// 下の行の縦縞の場所。知らせはここに重ねて、ボタンを隠さないようにする
+    /// 知らせを重ねる場所。ボタンを隠さないよう、下の行の縦縞に合わせる
     status_rect: Rect,
     app_update: Option<AppUpdate>,
     /// 確かめたら、ランチャーは最新だった
     app_is_latest: bool,
     /// 前のフレームで、ウィンドウが手前にあったか
     focused: bool,
+    /// 前のフレームで、入力欄などを選んでいたか
+    had_focus: bool,
+    /// この時刻（egui の時計）まで、クリックを受け付けない
+    ignore_clicks_until: f64,
 }
 
 impl LauncherApp {
@@ -151,14 +161,14 @@ impl LauncherApp {
             detected: Vec::new(),
             main: None,
             profiles: Vec::new(),
-            selected: settings.last_profile.clone(),
+            selected: None,
             settings,
             entries: Ok(Vec::new()),
             mods: Err(String::new()),
             mod_updates: HashMap::new(),
             mod_filter: String::new(),
             saves_view: SavesView::default(),
-            tab: Tab::Mods,
+            tab: Tab::Saves,
             rename: None,
             catalog: None,
             portal_view: None,
@@ -171,6 +181,8 @@ impl LauncherApp {
             app_update: None,
             app_is_latest: false,
             focused: true,
+            had_focus: false,
+            ignore_clicks_until: 0.0,
         };
         app.detect_factorio();
         app.reload_profiles();
@@ -233,12 +245,13 @@ impl LauncherApp {
             .as_ref()
             .is_some_and(|id| self.profiles.iter().any(|p| &p.id == id));
         if !still_exists {
-            self.selected = self.profiles.first().map(|p| p.id.clone());
+            self.selected = None;
+            self.portal_view = None;
         }
         self.reload_contents();
     }
 
-    /// 選択中のプロファイルの Mod とセーブを読み直す。
+    /// 開いているプロファイルの Mod とセーブを読み直す。
     fn reload_contents(&mut self) {
         self.reload_saves();
         self.reload_mods();
@@ -284,18 +297,47 @@ impl LauncherApp {
         self.profiles.iter().find(|p| &p.id == id)
     }
 
-    fn select(&mut self, id: String) {
-        if self.selected.as_ref() == Some(&id) {
+    /// プロファイルの画面を開く。
+    fn open_profile(&mut self, id: String) {
+        self.show_contents_of(Some(id));
+    }
+
+    /// 最初の画面に戻る。
+    fn close_profile(&mut self) {
+        self.show_contents_of(None);
+    }
+
+    fn show_contents_of(&mut self, id: Option<String>) {
+        if self.selected == id {
             return;
         }
-        self.selected = Some(id.clone());
+        self.selected = id;
         self.mod_updates.clear();
         self.mod_filter.clear();
         self.saves_view = SavesView::default();
         self.toast = None;
         self.reload_contents();
-        self.settings.last_profile = Some(id);
-        self.save_settings();
+    }
+
+    /// Esc とマウスの戻るボタンで、1 つ前の画面に戻る。
+    fn go_back_by_key(&mut self) {
+        let (escape, mouse) = self.ctx.input(|i| {
+            let mouse = i.pointer.button_pressed(PointerButton::Extra1);
+            (i.key_pressed(Key::Escape), mouse)
+        });
+        let covered =
+            self.dialog.is_some() || self.foreground.is_some() || Popup::is_any_open(&self.ctx);
+        if covered {
+            return;
+        }
+        if self.portal_view.is_some() {
+            if escape || mouse {
+                self.portal_view = None;
+            }
+        } else if mouse || (escape && !self.had_focus) {
+            // 入力欄を選んでいるときの Esc は、欄から離れるだけにする
+            self.close_profile();
+        }
     }
 
     fn save_settings(&mut self) {
@@ -365,6 +407,11 @@ impl LauncherApp {
         }
     }
 
+    /// 今すぐ Factorio を起動できるか。
+    fn can_play(&self) -> bool {
+        self.active_install().is_some() && self.game.is_none()
+    }
+
     /// 「プレイ」で始める先。一覧で選んだもの、なければ最後に遊んだもの。
     fn play_entry(&self) -> Option<&PlayEntry> {
         self.saves_view.chosen(self.entries.as_ref().ok()?)
@@ -381,7 +428,7 @@ impl LauncherApp {
                 .is_some_and(|id| !self.is_running(id))
     }
 
-    /// ウィンドウに落とされた zip を、選択中のプロファイルに追加する。
+    /// ウィンドウに落とされた zip を、開いているプロファイルに追加する。
     fn accept_dropped_files(&mut self) {
         let dropped: Vec<PathBuf> = self.ctx.input(|i| {
             i.raw
@@ -402,213 +449,13 @@ impl LauncherApp {
     // -----------------------------------------------------------------------
     // 画面
 
-    fn title_bar(&mut self, ui: &mut Ui) {
-        widgets::title_bar(ui, APP_NAME, true, |ui| {
-            if ui.add(FButton::icon(Icon::Gear, "設定")).clicked() {
-                self.open_settings_dialog();
-            }
-            if let Some(update) = &self.app_update {
-                let label = format!("新しいバージョン {}", update.version);
-                if ui.add(FButton::confirm(label)).clicked() {
-                    self.open_url(update.url.clone());
-                }
-            }
-        });
-    }
-
-    fn profile_column(&mut self, ui: &mut Ui) {
-        // ボタンの行（高さ 28）と、くぼみの縁・間隔のぶんを残す
-        let button_row = ui.spacing().interact_size.y + 16.0;
-        let list_height = (ui.available_height() - button_row).max(80.0);
-        let mut clicked = None;
-        deep_panel(ui, Backdrop::Frame, 0, |ui| {
-            ScrollArea::vertical()
-                .max_height(list_height)
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    // Factorio のリストと同じく、項目は隙間なく並べる
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for profile in &self.profiles {
-                        let detail = if self.is_running(&profile.id) {
-                            "プレイ中".to_owned()
-                        } else {
-                            let played = profile.meta.last_played_at;
-                            played.map(format::relative_time).unwrap_or_default()
-                        };
-                        let item = ProfileItem {
-                            id: &profile.id,
-                            name: profile.name(),
-                            detail,
-                            selected: self.selected.as_ref() == Some(&profile.id),
-                        };
-                        if ui.add(item).clicked() {
-                            clicked = Some(profile.id.clone());
-                        }
-                    }
-                });
-        });
-        if let Some(id) = clicked {
-            self.select(id);
+    /// Factorio が見つからないことと、場所を選ぶボタン。
+    fn missing_factorio(&mut self, ui: &mut Ui) {
+        let choose = FButton::new("場所を選ぶ").min_size(vec2(110.0, BOTTOM_BUTTON_HEIGHT));
+        if ui.add(choose).clicked() {
+            self.open_settings_dialog();
         }
-
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let create = FButton::confirm("新規プロファイル").with_icon(Icon::Add);
-            if ui.add(create).clicked() {
-                self.dialog = Some(Dialog::create());
-            }
-            let selected = self.selected_profile().cloned();
-            // 遊んでいる間は、書き込み途中のセーブをコピーしたり消したりしないようにする
-            let idle = selected.as_ref().is_some_and(|p| !self.is_running(&p.id));
-            let standard = selected.as_ref().is_some_and(Profile::is_standard);
-            let can_duplicate = idle && (!standard || self.can_import());
-            if ui
-                .add_enabled(can_duplicate, FButton::icon(Icon::Copy, "複製"))
-                .clicked()
-                && let Some(source) = selected.clone()
-            {
-                if standard {
-                    // いつもの Factorio のフォルダには関係のないものも入っているので、要るものを選んでもらう
-                    self.open_import_dialog(None);
-                } else {
-                    self.dialog = Some(Dialog::duplicate(source));
-                }
-            }
-            let delete = FButton::icon(Icon::Trash, "削除").red();
-            if ui.add_enabled(idle && !standard, delete).clicked()
-                && let Some(profile) = selected
-            {
-                self.dialog = Some(Dialog::Delete { profile });
-            }
-        });
-    }
-
-    fn details(&mut self, ui: &mut Ui) {
-        let Some(profile) = self.selected_profile().cloned() else {
-            self.empty_state(ui);
-            return;
-        };
-
-        // くぼんだパネルの上に、プロファイルの名前とタブを並べる（Factorio のタブ付きの画面と同じ組み方）
-        deep_panel(ui, Backdrop::Frame, 0, |ui| {
-            ui.set_min_size(ui.available_size());
-            Frame::NONE.inner_margin(12).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-                    widgets::paint_profile_icon(ui, rect, &profile.id, profile.name());
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        let played = profile.meta.last_played_at;
-                        // まだ遊んでいなければ、名前だけをアイコンの横の中央に置く
-                        if played.is_none() {
-                            ui.add_space(11.0);
-                        }
-                        widgets::title(ui, profile.name());
-                        if let Some(ts) = played {
-                            ui.label(weak(format::relative_time(ts)))
-                                .on_hover_text(format::local_datetime(ts));
-                        }
-                    });
-                });
-            });
-
-            let mut pane = TabbedPane::begin(ui);
-            let tab_changed = pane.tabs(
-                ui,
-                &mut self.tab,
-                &[
-                    (Tab::Mods, "Mod"),
-                    (Tab::Saves, "セーブとサーバー"),
-                    (Tab::Settings, "設定"),
-                ],
-            );
-            // 外でファイルが変わっていることがあるので、タブを開くたびに読み直す
-            if tab_changed {
-                match self.tab {
-                    Tab::Mods => self.reload_mods(),
-                    Tab::Saves => self.reload_saves(),
-                    Tab::Settings => {}
-                }
-            }
-            pane.content(ui, |ui| match self.tab {
-                Tab::Mods => self.mods_tab(ui, &profile),
-                Tab::Saves => self.saves_tab(ui, &profile),
-                Tab::Settings => self.profile_settings_tab(ui, &profile),
-            });
-        });
-    }
-
-    /// プロファイルが 1 つもないとき（標準プロファイルの場所が決まらない環境だけ）。
-    fn empty_state(&mut self, ui: &mut Ui) {
-        deep_panel(ui, Backdrop::Frame, 12, |ui| {
-            ui.set_min_size(ui.available_size());
-            ui.add_space(ui.available_height() * 0.45);
-            ui.vertical_centered(|ui| {
-                let create = FButton::confirm("新規プロファイル").with_icon(Icon::Add);
-                if ui.add(create).clicked() {
-                    self.dialog = Some(Dialog::create());
-                }
-            });
-        });
-    }
-
-    /// 下の行。Factorio のダイアログの下の行と同じく、つまみの縦縞の右に決定（プレイ）ボタンを置く。
-    /// プレイボタンのすぐ左に、押すと始まるセーブやサーバーの名前を出す。
-    fn bottom_bar(&mut self, ui: &mut Ui) {
-        let height = 40.0;
-        let profile = self.selected_profile().cloned();
-        let entry = self.play_entry().cloned();
-        let has_install = self.active_install().is_some();
-        let ready = profile.is_some() && has_install && self.game.is_none();
-        let mut target = None;
-
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if self.game.is_some() {
-                    "プレイ中"
-                } else {
-                    "プレイ"
-                };
-                let play = FButton::confirm(label)
-                    .forward()
-                    .large()
-                    .min_size(vec2(220.0, height));
-                if ui.add_enabled(ready, play).clicked() {
-                    target = Some(
-                        entry
-                            .as_ref()
-                            .map_or(LaunchTarget::MainMenu, PlayEntry::target),
-                    );
-                }
-                ui.spacing_mut().item_spacing.x = 12.0;
-                if !has_install {
-                    let choose = FButton::new("場所を選ぶ").min_size(vec2(110.0, height));
-                    if ui.add(choose).clicked() {
-                        self.open_settings_dialog();
-                    }
-                    ui.colored_label(color::WARNING, "Factorio が見つかりません");
-                } else if let Some(game) = &self.game {
-                    ui.label(RichText::new(&game.profile_name).color(color::SUCCESS));
-                } else if let Some(entry) = &entry {
-                    // 長い名前でほかのボタンが押し出されないようにする
-                    ui.scope(|ui| {
-                        ui.set_max_width((ui.available_width() - 180.0).min(300.0));
-                        ui.add(Label::new(entry.name()).truncate());
-                    });
-                    let menu = FButton::new("メインメニュー").min_size(vec2(140.0, height));
-                    if ui.add_enabled(ready, menu).clicked() {
-                        target = Some(LaunchTarget::MainMenu);
-                    }
-                }
-                let width = ui.available_width().max(8.0);
-                self.status_rect = widgets::drag_filler(ui, vec2(width, height), true);
-            });
-        });
-
-        if let (Some(target), Some(profile)) = (target, profile) {
-            self.play(profile, target, false);
-        }
+        ui.colored_label(color::WARNING, "Factorio が見つかりません");
     }
 
     fn show_toast(&mut self, ctx: &egui::Context) {
@@ -617,8 +464,10 @@ impl LauncherApp {
             self.toast = None;
             return;
         };
+        // ほかの処理が終わるのを待っている間は、押せなくする
+        let idle = self.foreground.is_none();
         let shown = widgets::toast(ctx, self.status_rect, |ui| {
-            let undo = FButton::new("元に戻す").small();
+            let undo = FButton::new("元に戻す").small().enabled(idle);
             let clicked = toast.undo.is_some() && ui.add(undo).clicked();
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
@@ -686,6 +535,13 @@ impl LauncherApp {
 }
 
 impl eframe::App for LauncherApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut RawInput) {
+        if input.time.is_some_and(|now| now < self.ignore_clicks_until) {
+            let is_press = |e: &Event| matches!(e, Event::PointerButton { pressed: true, .. });
+            input.events.retain(|e| !is_press(e));
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.poll_jobs();
         self.images.poll();
@@ -693,54 +549,25 @@ impl eframe::App for LauncherApp {
         self.reload_on_focus();
         self.accept_dropped_files();
 
-        // ウィンドウ全体を Factorio のウィンドウの地にする。パネルは地を塗らずに上に重ねる。
-        // くぼんだパネルの縁は外側 4 ポイントに描くので、パネルの余白はどこも 4 以上にする
+        self.go_back_by_key();
+
+        // ウィンドウ全体を Factorio のウィンドウの地にする。パネルは地を塗らずに上に重ねる
         widgets::paint_window(ui, ui.max_rect());
-        Panel::top("title_bar")
-            .frame(widgets::plain_frame(Margin {
-                left: 12,
-                right: 12,
-                top: 8,
-                bottom: 4,
-            }))
-            .show_separator_line(false)
-            .show(ui, |ui| self.title_bar(ui));
-        Panel::bottom("bottom_bar")
-            .frame(widgets::plain_frame(Margin {
-                left: 12,
-                right: 12,
-                top: 8,
-                bottom: 12,
-            }))
-            .show_separator_line(false)
-            .show(ui, |ui| self.bottom_bar(ui));
-        Panel::left("profiles")
-            .frame(widgets::plain_frame(Margin {
-                left: 12,
-                right: 6,
-                top: 8,
-                bottom: 4,
-            }))
-            .resizable(false)
-            .exact_size(320.0)
-            .show_separator_line(false)
-            .show(ui, |ui| self.profile_column(ui));
-        let details = CentralPanel::default()
-            .frame(widgets::plain_frame(Margin {
-                left: 6,
-                right: 12,
-                top: 8,
-                bottom: 4,
-            }))
-            .show(ui, |ui| self.details(ui));
+        let ctx = ui.ctx().clone();
+        if self.portal_view.is_some() {
+            self.portal_screen(ui);
+        } else if let Some(profile) = self.selected_profile().cloned() {
+            let pane = self.profile_screen(ui, &profile);
+            self.show_drop_target(&ctx, pane);
+        } else {
+            self.home_screen(ui);
+        }
 
         // 後に出したものほど手前になる
-        let ctx = ui.ctx().clone();
-        self.show_drop_target(&ctx, details.response.rect);
-        self.show_portal(&ctx);
         self.show_dialog(&ctx);
         self.show_progress(&ctx);
         self.show_toast(&ctx);
+        self.had_focus = ctx.memory(|m| m.focused().is_some());
         // 進み具合の表示がないまま長く待つことはないが、念のためときどき見る
         if self.foreground.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -749,4 +576,62 @@ impl eframe::App for LauncherApp {
             ctx.request_repaint_after(Duration::from_secs(60));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// どの画面にも共通の組み方。くぼんだパネルの縁は外側 4 ポイントに描くので、余白はどこも 4 以上にする
+
+/// 題名の行。
+fn top_panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let margin = Margin {
+        top: 8,
+        bottom: 4,
+        ..Margin::symmetric(12, 0)
+    };
+    Panel::top("top")
+        .frame(widgets::plain_frame(margin))
+        .show_separator_line(false)
+        .show(ui, add);
+}
+
+/// 下のボタンの行。
+fn bottom_panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let margin = Margin {
+        top: 4,
+        bottom: 12,
+        ..Margin::symmetric(12, 0)
+    };
+    Panel::bottom("bottom")
+        .frame(widgets::plain_frame(margin))
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            add(ui);
+        });
+}
+
+/// 残りの場所いっぱいの中身。
+fn center_panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let margin = Margin {
+        top: 8,
+        bottom: 12,
+        ..Margin::symmetric(12, 0)
+    };
+    CentralPanel::default()
+        .frame(widgets::plain_frame(margin))
+        .show(ui, add)
+        .inner
+}
+
+/// 下の行の左端の「戻る」。押されたら `true`。
+fn back_button(ui: &mut Ui) -> bool {
+    let back = FButton::new("戻る").back();
+    let back = back.min_size(vec2(120.0, BOTTOM_BUTTON_HEIGHT));
+    ui.add(back).clicked()
+}
+
+/// 下の行の残りをつまみの縦縞で埋め、その場所を返す。
+fn fill_with_stripes(ui: &mut Ui) -> Rect {
+    let width = ui.available_width().max(8.0);
+    widgets::drag_filler(ui, vec2(width, BOTTOM_BUTTON_HEIGHT), true)
 }

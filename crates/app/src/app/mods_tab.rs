@@ -1,13 +1,16 @@
-//! 「Mod」タブ。入っている Mod の一覧と、有効/無効の切り替え・追加・更新・削除。
+//! 「Mod」タブ。入っている Mod の一覧と、有効/無効の切り替え。
+//!
+//! 行には名前だけを出し、細かいことはホバーで見せる。ほかの操作は右クリックと「⋯」のメニューに置く。
 
 use eframe::egui::{
-    Align, Color32, Layout, Rect, RichText, ScrollArea, Sense, TextStyle, Ui, Vec2, vec2,
+    Align, Color32, Layout, Rect, Response, RichText, ScrollArea, Sense, TextStyle, Ui, Vec2, vec2,
 };
 use factorio_launcher_core::{
     Profile,
     factorio::EXPANSION_MODS,
     format,
     mods::{InstalledMod, ProfileMods},
+    portal::Portal,
 };
 
 use super::{LauncherApp, actions::CHECK_MODS};
@@ -15,11 +18,14 @@ use crate::{
     icons::Icon,
     skin::Backdrop,
     theme::{self, color},
-    widgets::{self, CHECKBOX_SIZE, FButton, ListRow, deep_panel, list_row, search_field, weak},
+    widgets::{
+        self, CHECKBOX_SIZE, FButton, ListRow, deep_panel, list_row, menu_gap, menu_item,
+        search_field,
+    },
 };
 
 /// Mod の一覧の行の高さ。
-const ROW_HEIGHT: f32 = 46.0;
+const ROW_HEIGHT: f32 = 36.0;
 
 /// オレンジの地の上での警告の文字。
 const WARNING_ON_ORANGE: Color32 = Color32::from_rgb(0x8a, 0x14, 0x00);
@@ -28,10 +34,63 @@ const WARNING_ON_ORANGE: Color32 = Color32::from_rgb(0x8a, 0x14, 0x00);
 enum RowAction {
     Toggle(String, bool),
     Update(String),
+    OpenWeb(String),
     Remove(String),
 }
 
+/// Mod 全体への操作（「⋯」と、一覧の空いたところの右クリックのメニュー）。
+pub(super) enum ModsAction {
+    AddZip,
+    CheckUpdates,
+    SetAll(bool),
+    OpenFolder,
+}
+
 impl LauncherApp {
+    pub(super) fn mods_menu(&self, ui: &mut Ui, profile: &Profile) -> Option<ModsAction> {
+        let running = self.is_running(&profile.id);
+        let any = self.mods.as_ref().is_ok_and(|m| !m.mods().is_empty());
+        let checking = self.is_working(CHECK_MODS);
+        let mut action = None;
+        let mut item = |ui: &mut Ui, enabled, label, chosen| {
+            if menu_item(ui, enabled, label) {
+                action = Some(chosen);
+            }
+        };
+        item(ui, !running, "zip から追加", ModsAction::AddZip);
+        let check = ModsAction::CheckUpdates;
+        item(ui, any && !checking, "更新を確認", check);
+        menu_gap(ui);
+        item(ui, any && !running, "すべて有効", ModsAction::SetAll(true));
+        item(ui, any && !running, "すべて無効", ModsAction::SetAll(false));
+        menu_gap(ui);
+        item(ui, true, "フォルダを開く", ModsAction::OpenFolder);
+        action
+    }
+
+    pub(super) fn run_mods_action(&mut self, profile: &Profile, action: ModsAction) {
+        match action {
+            ModsAction::AddZip => {
+                if let Some(paths) = rfd::FileDialog::new()
+                    .set_title("追加する Mod の zip")
+                    .add_filter("Factorio の Mod", &["zip"])
+                    .pick_files()
+                {
+                    self.add_local_mods(profile, paths);
+                }
+            }
+            ModsAction::CheckUpdates => self.check_mod_updates(profile),
+            ModsAction::SetAll(enabled) => {
+                self.change_mods(|mods| mods.set_all_enabled(enabled).map(|()| None));
+            }
+            ModsAction::OpenFolder => {
+                // 標準プロファイルでは、一度も起動していないとまだない
+                let _ = std::fs::create_dir_all(profile.mods_dir());
+                self.open(&profile.mods_dir());
+            }
+        }
+    }
+
     pub(super) fn mods_tab(&mut self, ui: &mut Ui, profile: &Profile) {
         let running = self.is_running(&profile.id);
         let can_browse = !running && self.active_install().is_some();
@@ -43,32 +102,21 @@ impl LauncherApp {
                 return;
             }
         };
-        let enabled_count = mods.mods().iter().filter(|m| m.enabled).count();
-        let count = mods.mods().len();
 
-        // 上の行: 絞り込みと、追加・更新のボタン
-        let mut pick_files = false;
         let mut browse = false;
-        let mut check_updates = false;
         let mut update_all = false;
         ui.horizontal(|ui| {
-            search_field(ui, &mut self.mod_filter, "Mod の絞り込み", 170.0);
-            ui.label(weak(format!("{enabled_count} / {count}")));
+            search_field(ui, &mut self.mod_filter, "Mod の絞り込み", 240.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 browse = ui
                     .add_enabled(can_browse, FButton::confirm("Mod を探す"))
                     .clicked();
-                let pick = FButton::new("zip").with_icon(Icon::Add);
-                pick_files = ui.add_enabled(!running, pick).clicked();
-                if !self.mod_updates.is_empty() {
-                    let label = format!("すべて更新（{}）", self.mod_updates.len());
-                    update_all = ui.add_enabled(!running, FButton::confirm(label)).clicked();
-                } else if checking {
+                if checking {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                     widgets::paint_spinner(ui, rect.expand(6.0));
-                } else {
-                    let check = FButton::icon(Icon::Refresh, "更新を確認");
-                    check_updates = ui.add_enabled(count > 0, check).clicked();
+                } else if !self.mod_updates.is_empty() {
+                    let label = format!("すべて更新（{}）", self.mod_updates.len());
+                    update_all = ui.add_enabled(!running, FButton::new(label)).clicked();
                 }
             });
         });
@@ -78,10 +126,7 @@ impl LauncherApp {
         }
 
         let mut action = None;
-        let mut set_all = None;
-        let mut open_folder = false;
-        // 下のボタンの行のぶんを残す。くぼみの縁が下の面の余白に収まるようにもする
-        let list_height = (ui.available_height() - 28.0 - 14.0).max(60.0);
+        let mut mods_action = None;
         let filter = self.mod_filter.trim().to_lowercase();
         let shown: Vec<&InstalledMod> = mods
             .mods()
@@ -92,9 +137,28 @@ impl LauncherApp {
                     || m.info.name.to_lowercase().contains(&filter)
             })
             .collect();
+        // くぼみの縁が下の面の余白に収まるよう、高さを少し残す
+        let height = (ui.available_height() - 4.0).max(60.0);
         deep_panel(ui, Backdrop::Shallow, 0, |ui| {
+            let background = widgets::list_background(ui, height);
+            widgets::context_menu(&background, |ui| mods_action = self.mods_menu(ui, profile));
+            // 持っていない拡張は出さない。本体は切り替えられないので、並べない
+            let expansions: Vec<&str> = EXPANSION_MODS
+                .into_iter()
+                .filter(|name| filter.is_empty() && mods.version_of(name).is_some())
+                .collect();
+            if shown.is_empty() && expansions.is_empty() {
+                let icon = if filter.is_empty() {
+                    Icon::Mod
+                } else {
+                    Icon::Search
+                };
+                ui.allocate_space(background.rect.size());
+                widgets::paint_empty(ui, background.rect, icon);
+                return;
+            }
             ScrollArea::vertical()
-                .max_height(list_height)
+                .max_height(height)
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -102,46 +166,16 @@ impl LauncherApp {
                     if running {
                         ui.disable();
                     }
-                    if filter.is_empty() {
-                        for name in std::iter::once("base").chain(EXPANSION_MODS) {
-                            builtin_row(ui, mods, name, running, &mut action);
-                        }
+                    for name in expansions {
+                        expansion_row(ui, mods, name, running, &mut action);
                     }
                     for m in shown {
                         self.mod_row(ui, mods, m, running, &mut action);
                     }
-                    if count == 0 {
-                        let size = vec2(ui.available_width(), 160.0);
-                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                        widgets::paint_empty(ui, rect, Icon::Mod);
-                    }
                 });
         });
 
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let can_change = !running && count > 0;
-            if ui
-                .add_enabled(can_change, FButton::new("すべて有効"))
-                .clicked()
-            {
-                set_all = Some(true);
-            }
-            if ui
-                .add_enabled(can_change, FButton::new("すべて無効"))
-                .clicked()
-            {
-                set_all = Some(false);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                open_folder = ui.add(FButton::icon(Icon::Folder, "フォルダ")).clicked();
-            });
-        });
-
         // ここから下で状態を変える
-        if let Some(enabled) = set_all {
-            self.change_mods(|mods| mods.set_all_enabled(enabled).map(|()| None));
-        }
         match action {
             Some(RowAction::Toggle(name, enabled)) => self.change_mods(|mods| {
                 let also = mods.set_enabled(&name, enabled)?;
@@ -150,16 +184,12 @@ impl LauncherApp {
             Some(RowAction::Update(name)) => {
                 self.install_from_portal(profile.clone(), vec![name]);
             }
+            Some(RowAction::OpenWeb(name)) => self.open_url(Portal::web_url(&name)),
             Some(RowAction::Remove(name)) => self.remove_mod(profile, &name),
             None => {}
         }
-        if open_folder {
-            // 標準プロファイルでは、一度も起動していないとまだない
-            let _ = std::fs::create_dir_all(profile.mods_dir());
-            self.open(&profile.mods_dir());
-        }
-        if check_updates {
-            self.check_mod_updates(profile);
+        if let Some(action) = mods_action {
+            self.run_mods_action(profile, action);
         }
         if update_all {
             let names = self.mod_updates.keys().cloned().collect();
@@ -168,17 +198,9 @@ impl LauncherApp {
         if browse {
             self.open_portal();
         }
-        if pick_files
-            && let Some(paths) = rfd::FileDialog::new()
-                .set_title("追加する Mod の zip")
-                .add_filter("Factorio の Mod", &["zip"])
-                .pick_files()
-        {
-            self.add_local_mods(profile, paths);
-        }
     }
 
-    /// 選択中のプロファイルの Mod を変え、知らせることがあれば出す。
+    /// 開いているプロファイルの Mod を変え、知らせることがあれば出す。
     pub(super) fn change_mods(
         &mut self,
         change: impl FnOnce(&mut ProfileMods) -> factorio_launcher_core::Result<Option<String>>,
@@ -240,127 +262,119 @@ impl LauncherApp {
     ) {
         let info = &m.info;
         let row = list_row(ui, ROW_HEIGHT, false, &info.title);
+        let latest = self.mod_updates.get(&info.name);
+        self.mod_row_menu(&row.response, m, running, action);
         if !ui.is_rect_visible(row.rect) {
             return;
         }
         paint_row_checkbox(ui, &row, m.enabled, !running);
 
-        // 右端のボタン。先に並べて、文字に使える幅を決める
-        let latest = self.mod_updates.get(&info.name);
-        let buttons_left = row.right(ui, |ui| {
-            let mut left = ui.max_rect().right();
-            // 外すボタンは、行に乗っている間だけ出す
-            if row.highlighted && !m.is_dir {
-                let remove = ui.add(FButton::icon(Icon::Trash, "外す").small().red());
-                if remove.clicked() {
-                    *action = Some(RowAction::Remove(info.name.clone()));
-                }
-                left = remove.rect.left();
+        // 右端の更新ボタン。先に置いて、文字に使える幅を決める
+        let mut right = 0.0;
+        if let Some(latest) = latest {
+            let name = format!("{latest} に更新");
+            let update = FButton::icon(Icon::Update, &name).green().small();
+            let update = row.right(ui, |ui| ui.add_enabled(!running, update));
+            if update.clicked() {
+                *action = Some(RowAction::Update(info.name.clone()));
             }
-            if let Some(latest) = latest {
-                let update = FButton::confirm(latest.to_string()).with_icon(Icon::Update);
-                let update = ui.add_enabled(!running, update.small());
-                if update.clicked() {
-                    *action = Some(RowAction::Update(info.name.clone()));
-                }
-                left = update.rect.left();
-            }
-            left
-        });
-        let right = row.rect.right() - buttons_left;
+            right = row.rect.right() - update.rect.left();
+        }
 
         let title_color = if m.enabled {
             row.text_color()
         } else {
             row.weak_color()
         };
+        let title = RichText::new(&info.title).color(title_color);
         let left = CHECKBOX_SIZE + 22.0;
         let end = row.text(
             ui,
-            RichText::new(&info.title).color(title_color),
+            title,
             theme::heading2_style(),
-            vec2(left, 4.0),
-            right + 70.0,
+            vec2(left, 6.0),
+            right + 40.0,
         );
-        let version = RichText::new(info.version.to_string()).color(row.weak_color());
-        row.text(
-            ui,
-            version,
-            TextStyle::Small,
-            vec2(end - row.rect.left() + 8.0, 7.0),
-            right,
-        );
-
+        // 無効にしている Mod の問題は、有効にするまで困らないのでホバーだけで見せる
         let problems: Vec<String> = mods.problems(m).iter().map(ToString::to_string).collect();
-        let detail = if problems.is_empty() {
-            let size = if m.is_dir {
-                "展開したフォルダ".to_owned()
+        if m.enabled && !problems.is_empty() {
+            let warning = if row.highlighted {
+                WARNING_ON_ORANGE
             } else {
-                format::file_size(m.size)
+                color::WARNING
             };
-            RichText::new(format!("{}　·　{size}", info.author)).color(row.weak_color())
-        } else {
-            let warning = match (row.highlighted, m.enabled) {
-                (true, _) => WARNING_ON_ORANGE,
-                (false, true) => color::WARNING,
-                (false, false) => color::TEXT_WEAK,
-            };
-            RichText::new(problems.join("、")).color(warning)
-        };
-        row.text(ui, detail, TextStyle::Small, vec2(left, 24.0), right);
-
-        let mut tooltip = info.description.trim().to_owned();
-        // 1 つなら行に収まるので、繰り返さない
-        if problems.len() > 1 {
-            tooltip = format!("{}\n\n{tooltip}", problems.join("\n"));
+            let problems = RichText::new(problems.join("、")).color(warning);
+            let offset = vec2(end - row.rect.left() + 14.0, 9.0);
+            row.text(ui, problems, TextStyle::Small, offset, right);
         }
-        let response = if tooltip.trim().is_empty() {
-            row.response
+
+        let size = if m.is_dir {
+            "展開したフォルダ".to_owned()
         } else {
-            row.response.on_hover_text(tooltip.trim())
+            format::file_size(m.size)
         };
+        let mut tooltip = vec![format!("{}　·　{}　·　{size}", info.version, info.author)];
+        tooltip.extend((!problems.is_empty()).then(|| problems.join("\n")));
+        let description = info.description.trim();
+        tooltip.extend((!description.is_empty()).then(|| description.to_owned()));
+        let response = row.response.on_hover_text(tooltip.join("\n\n"));
         if response.clicked() && !running {
             *action = Some(RowAction::Toggle(info.name.clone(), !m.enabled));
         }
     }
+
+    fn mod_row_menu(
+        &self,
+        row: &Response,
+        m: &InstalledMod,
+        running: bool,
+        action: &mut Option<RowAction>,
+    ) {
+        let name = &m.info.name;
+        widgets::context_menu(row, |ui| {
+            if let Some(latest) = self.mod_updates.get(name)
+                && menu_item(ui, !running, &format!("{latest} に更新"))
+            {
+                *action = Some(RowAction::Update(name.clone()));
+            }
+            if menu_item(ui, true, "Mod Portal で開く") {
+                *action = Some(RowAction::OpenWeb(name.clone()));
+            }
+            menu_gap(ui);
+            // 開発中のフォルダは消さない
+            if menu_item(ui, !running && !m.is_dir, "外す") {
+                *action = Some(RowAction::Remove(name.clone()));
+            }
+        });
+    }
 }
 
-/// 組み込み Mod（本体と拡張）の行。持っていない拡張は出さない。
-fn builtin_row(
+/// 拡張（Space Age など）の行。
+fn expansion_row(
     ui: &mut Ui,
     mods: &ProfileMods,
     name: &str,
     running: bool,
     action: &mut Option<RowAction>,
 ) {
-    // 本体のバージョンが読めないときも、有効/無効は切り替えられる
-    if mods.version_of(name).is_none() {
-        return;
-    }
     let title = match name {
-        "base" => "Base",
         "space-age" => "Space Age",
         "quality" => "Quality",
         "elevated-rails" => "Elevated Rails",
         other => other,
     };
-    // base を無効にすると Factorio が動かないので、切り替えさせない
-    let can_toggle = !running && name != "base";
     let enabled = mods.is_enabled(name);
-    let row = list_row(ui, 32.0, false, title);
-    paint_row_checkbox(ui, &row, enabled, can_toggle);
-    let left = CHECKBOX_SIZE + 22.0;
-    let end = row.text(ui, title, theme::heading2_style(), vec2(left, 5.0), 0.0);
-    let version = mods.factorio().map(|v| v.to_string()).unwrap_or_default();
-    let version = RichText::new(version).color(row.weak_color());
-    row.text(
-        ui,
-        version,
-        TextStyle::Small,
-        vec2(end - row.rect.left() + 8.0, 8.0),
-        0.0,
-    );
-    if row.response.clicked() && can_toggle {
+    let row = list_row(ui, ROW_HEIGHT, false, title);
+    paint_row_checkbox(ui, &row, enabled, !running);
+    let color = if enabled {
+        row.text_color()
+    } else {
+        row.weak_color()
+    };
+    let offset = vec2(CHECKBOX_SIZE + 22.0, 6.0);
+    let title = RichText::new(title).color(color);
+    row.text(ui, title, theme::heading2_style(), offset, 0.0);
+    if row.response.clicked() && !running {
         *action = Some(RowAction::Toggle(name.to_owned(), !enabled));
     }
 }
