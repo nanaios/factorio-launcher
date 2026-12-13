@@ -9,7 +9,7 @@ mod skin;
 mod theme;
 mod widgets;
 
-use eframe::egui;
+use eframe::{WgpuConfiguration, egui, egui_wgpu::WgpuSetup, wgpu::Backends};
 use factorio_launcher_core::APP_NAME;
 
 /// アプリのアイコン（256×256）。
@@ -28,6 +28,7 @@ fn main() -> eframe::Result {
             .with_icon(icon)
             .with_inner_size([1100.0, 680.0])
             .with_min_inner_size([940.0, 600.0]),
+        wgpu_options: wgpu_options(),
         // 拡大率の高いノート PC でも画面からはみ出しにくいよう、中央に出す
         centered: true,
         ..Default::default()
@@ -43,6 +44,22 @@ fn main() -> eframe::Result {
             Ok(Box::new(app::LauncherApp::new(cc)))
         }),
     )
+}
+
+/// 描画の設定。Windows では候補から OpenGL を外し、DirectX 12 か Vulkan で描く。
+///
+/// OpenGL が候補にあると、使わなくても wgpu が準備用の隠しウィンドウを作る。このウィンドウはメッセージに答えないので、
+/// 終わってよいかを聞いてから閉じるもの（インストーラーでの更新など）が、ランチャーを閉じられなくなる。
+/// DirectX 12 は Windows 10 以降に必ずあり、対応する GPU がなくてもソフトウェアで描ける。
+fn wgpu_options() -> WgpuConfiguration {
+    let mut options = WgpuConfiguration::default();
+    if cfg!(windows)
+        && let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup
+    {
+        // 環境変数 `WGPU_BACKEND` で選ばれていれば、それに従う
+        setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::PRIMARY);
+    }
+    options
 }
 
 /// タイトルバーとタスクバーのアイコンを付ける。
