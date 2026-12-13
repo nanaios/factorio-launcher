@@ -1,4 +1,5 @@
-//! アプリのアイコン（`assets/icon.ico` と `assets/icon.png`）を作る。デザインを変えたときだけ手で動かす。
+//! アプリのアイコン（`assets/icon.ico` と `assets/icon.png`）と、それを置いたインストーラーの絵
+//! （リポジトリ直下の `installer/` の PNG）を作る。デザインを変えたときだけ手で動かす。
 //!
 //! ```sh
 //! cargo run -p factorio-launcher --example make_icon
@@ -269,8 +270,17 @@ fn draw(size: u32) -> RgbaImage {
     })
 }
 
+/// 透明な地の真ん中にアイコンを置いた絵。
+fn draw_centered(size: u32, width: u32, height: u32) -> RgbaImage {
+    let mut image = RgbaImage::new(width, height);
+    let (x, y) = ((width - size) / 2, (height - size) / 2);
+    image::imageops::replace(&mut image, &draw(size), x.into(), y.into());
+    image
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let assets = crate_dir.join("assets");
     let frames = SIZES
         .iter()
         .map(|&size| IcoFrame::as_png(draw(size).as_raw(), size, size, ExtendedColorType::Rgba8))
@@ -278,5 +288,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ico = BufWriter::new(File::create(assets.join("icon.ico"))?);
     IcoEncoder::new(ico).encode_images(&frames)?;
     draw(256).save(assets.join("icon.png"))?;
+
+    // インストーラーの、最後の画面の左側と、ほかの画面の右上。画面の拡大率に合わせて Inno Setup が縮めるので、
+    // 250% のときの大きさで作る
+    let installer = crate_dir.join("../../installer");
+    draw_centered(320, 534, 1022).save(installer.join("wizard.png"))?;
+    draw_centered(120, 160, 160).save(installer.join("wizard-small.png"))?;
     Ok(())
 }
