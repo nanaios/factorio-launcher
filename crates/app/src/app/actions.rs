@@ -197,8 +197,16 @@ impl LauncherApp {
             profile_id: id.clone(),
             profile_name: profile.name().to_owned(),
         });
+        // 標準プロファイルの Mod は、利用者の操作なしには書き換えない
+        let mods_dir = (!profile.is_standard()).then(|| profile.mods_dir());
+        let cache = self.cache.clone();
         let job = Job::spawn(&self.ctx, "プレイ中", move |_| {
             let exit = process.wait();
+            // Factorio がゲーム内やサーバーとの同期で落とした zip を、キャッシュのハードリンクにそろえる。
+            // 容量を減らすためだけのものなので、うまくいかなくても知らせない
+            if let Some(dir) = mods_dir {
+                let _ = cache.adopt(&dir);
+            }
             Box::new(move |app| app.game_exited(&id, &exit))
         });
         self.background.push(job);

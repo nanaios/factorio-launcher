@@ -50,6 +50,7 @@ pub fn client_state() -> ClientState {
 }
 
 /// レジストリの値から状態を決める。値がなければ 0 として渡す。
+#[cfg_attr(not(windows), allow(dead_code))]
 fn state_from(pid: u32, active_user: u32) -> ClientState {
     if pid == 0 {
         ClientState::Stopped
