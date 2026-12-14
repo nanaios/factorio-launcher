@@ -142,14 +142,7 @@ impl LauncherApp {
                 // ダブルクリックの 2 回目で、開いた画面のものを押してしまわないようにする
                 self.ignore_clicks_until = self.ctx.input(|i| i.time) + DOUBLE_CLICK_SECONDS;
             }
-            TileAction::Play => match profile.play_entries() {
-                Ok(entries) => {
-                    let latest = entries.first();
-                    let target = latest.map_or(LaunchTarget::MainMenu, PlayEntry::target);
-                    self.play(profile, target, false);
-                }
-                Err(e) => self.show_error(e.to_string()),
-            },
+            TileAction::Play => self.play_latest(profile),
             TileAction::PlayMainMenu => self.play(profile, LaunchTarget::MainMenu, false),
             TileAction::Settings => {
                 self.dialog = Some(Dialog::profile_settings(&profile));
@@ -158,6 +151,19 @@ impl LauncherApp {
             TileAction::Duplicate if profile.is_standard() => self.open_import_dialog(None),
             TileAction::Duplicate => self.dialog = Some(Dialog::duplicate(profile)),
             TileAction::Delete => self.dialog = Some(Dialog::Delete { profile }),
+        }
+    }
+
+    /// 最後に遊んだセーブかサーバーから始める。どちらもなければメインメニューから。
+    /// トレイのメニューから遊ぶときも、これを使う。
+    pub(super) fn play_latest(&mut self, profile: Profile) {
+        match profile.play_entries() {
+            Ok(entries) => {
+                let latest = entries.first();
+                let target = latest.map_or(LaunchTarget::MainMenu, PlayEntry::target);
+                self.play(profile, target, false);
+            }
+            Err(e) => self.show_error(e.to_string()),
         }
     }
 }

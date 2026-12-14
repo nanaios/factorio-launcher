@@ -589,6 +589,7 @@ impl eframe::App for LauncherApp {
         self.reload_on_focus();
         self.poll_jobs();
         self.handle_signals();
+        self.update_tray_menu();
         self.hide_on_close(ctx);
         self.recheck_app_update();
     }

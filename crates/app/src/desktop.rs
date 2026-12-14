@@ -19,29 +19,40 @@ pub enum Signal {
     Quit,
     /// この ID のプロファイルの、Factorio のログを開く
     OpenLog(String),
+    /// この ID のプロファイルで遊ぶ（最後に遊んだものから始める）
+    Play(String),
 }
 
 /// 通知に付ける文字列の、[`Signal::OpenLog`] の頭
 #[cfg_attr(not(windows), allow(dead_code))]
 const LOG_PREFIX: &str = "log:";
 
+/// [`Signal::Play`] の頭
+#[cfg_attr(not(windows), allow(dead_code))]
+const PLAY_PREFIX: &str = "play:";
+
 #[cfg_attr(not(windows), allow(dead_code))]
 impl Signal {
-    /// 通知に付けて、押されたときに返ってくる文字列。
+    /// 通知やトレイのメニューに付けて、押されたときに返ってくる文字列。
     fn to_action(&self) -> String {
         match self {
             Self::Show => "show".to_owned(),
             Self::Quit => "quit".to_owned(),
             Self::OpenLog(id) => format!("{LOG_PREFIX}{id}"),
+            Self::Play(id) => format!("{PLAY_PREFIX}{id}"),
         }
     }
 
     /// 前のバージョンが出した通知から来ることもあるので、分からないものはウィンドウを出すだけにする。
     fn from_action(action: &str) -> Self {
-        match action.strip_prefix(LOG_PREFIX) {
-            Some(id) => Self::OpenLog(id.to_owned()),
-            None if action == "quit" => Self::Quit,
-            None => Self::Show,
+        if let Some(id) = action.strip_prefix(LOG_PREFIX) {
+            Self::OpenLog(id.to_owned())
+        } else if let Some(id) = action.strip_prefix(PLAY_PREFIX) {
+            Self::Play(id.to_owned())
+        } else if action == "quit" {
+            Self::Quit
+        } else {
+            Self::Show
         }
     }
 }
@@ -97,11 +108,24 @@ pub enum NoticeButton {
     Url(&'static str, String),
 }
 
+/// トレイのメニューに並べるプロファイル。押すと、そのプロファイルで遊ぶ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayProfile {
+    pub id: String,
+    pub name: String,
+    /// 今すぐ起動できる
+    pub enabled: bool,
+    /// このプロファイルで遊んでいる
+    pub playing: bool,
+}
+
 /// ウィンドウの外にあるもの。
 pub struct Desktop {
     sender: SignalSender,
     receiver: Receiver<Signal>,
     tray: Option<Tray>,
+    /// トレイのメニューに並べているプロファイル
+    tray_profiles: Vec<TrayProfile>,
     notifier: Option<Notifier>,
     /// 通知を出してから、まだ片付けていない
     has_notices: bool,
@@ -117,6 +141,7 @@ impl Desktop {
         Self {
             notifier: Notifier::register(data_dir, &sender),
             tray: None,
+            tray_profiles: Vec::new(),
             sender,
             receiver,
             has_notices: false,
@@ -137,8 +162,19 @@ impl Desktop {
         if !shown {
             self.tray = None;
         } else if self.tray.is_none() {
-            self.tray = Tray::new(&self.sender, scale);
+            self.tray = Tray::new(&self.sender, scale, &self.tray_profiles);
         }
+    }
+
+    /// トレイのメニューのプロファイルを並べ替える。変わっていなければ何もしない。
+    pub fn set_tray_profiles(&mut self, profiles: Vec<TrayProfile>) {
+        if profiles == self.tray_profiles {
+            return;
+        }
+        if let Some(tray) = &mut self.tray {
+            tray.set_profiles(&profiles);
+        }
+        self.tray_profiles = profiles;
     }
 
     /// トレイにアイコンがあり、ウィンドウを隠しても戻せるか。
@@ -179,20 +215,25 @@ mod platform {
         menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     };
 
-    use super::{About, Notice, NoticeButton, Signal, SignalSender};
+    use super::{About, Notice, NoticeButton, Signal, SignalSender, TrayProfile};
 
     /// 通知の送り主の ID。変えると、Windows からは別のアプリに見える。
     const APP_ID: &str = "nanaios.FactorioLauncher";
 
-    /// トレイのアイコン。押すとウィンドウが出る。
-    pub struct Tray(#[expect(dead_code, reason = "捨てるとアイコンが消える")] TrayIcon);
+    /// トレイのアイコン。左クリックでウィンドウが出て、右クリックでメニューが出る。
+    pub struct Tray {
+        icon: TrayIcon,
+        /// 付けているメニュー
+        menu: Option<Menu>,
+        /// 1 つ前に付けたメニュー。開いている間に作り直しても、Windows が使っているものを消さないよう、
+        /// 次に作り直すまで持っておく
+        #[expect(dead_code, reason = "持っておくだけ")]
+        previous: Option<Menu>,
+    }
 
     impl Tray {
         /// アイコンを出せなければ `None`。
-        pub fn new(signals: &SignalSender, scale: f32) -> Option<Self> {
-            const SHOW: &str = "show";
-            const QUIT: &str = "quit";
-
+        pub fn new(signals: &SignalSender, scale: f32, profiles: &[TrayProfile]) -> Option<Self> {
             let sender = signals.clone();
             TrayIconEvent::set_event_handler(Some(move |event| {
                 if let TrayIconEvent::Click {
@@ -204,30 +245,60 @@ mod platform {
                     sender.send(Signal::Show);
                 }
             }));
+            // メニューの項目の ID は、押されたときにする合図の文字列にしてある
             let sender = signals.clone();
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-                match event.id().as_ref() {
-                    SHOW => sender.send(Signal::Show),
-                    QUIT => sender.send(Signal::Quit),
-                    _ => {}
-                }
+                sender.send(Signal::from_action(event.id().as_ref()));
             })));
 
-            let menu = Menu::new();
-            menu.append_items(&[
-                &MenuItem::with_id(SHOW, "開く", true, None),
-                &PredefinedMenuItem::separator(),
-                &MenuItem::with_id(QUIT, "終了", true, None),
-            ])
-            .ok()?;
-            let tray = TrayIconBuilder::new()
+            let icon = TrayIconBuilder::new()
                 .with_tooltip(APP_NAME)
                 .with_icon(icon(scale)?)
-                .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
-                .build();
-            tray.ok().map(Self)
+                .build()
+                .ok()?;
+            let mut tray = Self {
+                icon,
+                menu: None,
+                previous: None,
+            };
+            tray.set_profiles(profiles);
+            Some(tray)
         }
+
+        /// 右クリックのメニューを作り直す。
+        pub fn set_profiles(&mut self, profiles: &[TrayProfile]) {
+            let Some(menu) = menu(profiles) else {
+                return;
+            };
+            self.icon.set_menu(Some(Box::new(menu.clone())));
+            self.previous = self.menu.replace(menu);
+        }
+    }
+
+    /// プロファイルを並べ、その下に「開く」と「終了」を置いたメニュー。
+    fn menu(profiles: &[TrayProfile]) -> Option<Menu> {
+        let menu = Menu::new();
+        for profile in profiles {
+            // `&` は、次の文字をアクセスキーにする印になる
+            let mut text = profile.name.replace('&', "&&");
+            if profile.playing {
+                text.push_str("（プレイ中）");
+            }
+            let id = Signal::Play(profile.id.clone()).to_action();
+            menu.append(&MenuItem::with_id(id, text, profile.enabled, None))
+                .ok()?;
+        }
+        if !profiles.is_empty() {
+            menu.append(&PredefinedMenuItem::separator()).ok()?;
+        }
+        menu.append_items(&[
+            &MenuItem::with_id(Signal::Show.to_action(), "開く", true, None),
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id(Signal::Quit.to_action(), "終了", true, None),
+        ])
+        .ok()?;
+        Some(menu)
     }
 
     /// アプリのアイコンのうち、画面の拡大率に合わせて描いた絵。
@@ -308,14 +379,20 @@ mod platform {
 mod platform {
     use factorio_launcher_core::DataDir;
 
-    use super::{Notice, SignalSender};
+    use super::{Notice, SignalSender, TrayProfile};
 
     pub struct Tray;
 
     impl Tray {
-        pub fn new(_signals: &SignalSender, _scale: f32) -> Option<Self> {
+        pub fn new(
+            _signals: &SignalSender,
+            _scale: f32,
+            _profiles: &[TrayProfile],
+        ) -> Option<Self> {
             None
         }
+
+        pub fn set_profiles(&mut self, _profiles: &[TrayProfile]) {}
     }
 
     pub struct Notifier;
@@ -344,6 +421,8 @@ mod tests {
             Signal::Quit,
             Signal::OpenLog("krastorio-2".to_owned()),
             Signal::OpenLog("_standard".to_owned()),
+            Signal::Play("krastorio-2".to_owned()),
+            Signal::Play("_standard".to_owned()),
         ] {
             assert_eq!(Signal::from_action(&signal.to_action()), signal);
         }
