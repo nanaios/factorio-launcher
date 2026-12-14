@@ -11,6 +11,7 @@ mod fs_util;
 pub mod icon;
 pub mod import;
 mod ini;
+pub mod instance;
 pub mod launch;
 mod main_data;
 pub mod mods;

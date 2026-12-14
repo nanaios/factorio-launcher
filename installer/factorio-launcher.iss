@@ -37,7 +37,8 @@ MinVersion=10.0
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
-; 動いているランチャーは更新の前に閉じる。開き直すのは、最後の画面のチェックに任せる
+; 動いているランチャーは、更新の前に終わらせる（下の PrepareToInstall）。合図の通じない 0.1.0 は、これで閉じる。
+; 開き直すのは、最後の画面のチェックに任せる
 CloseApplications=yes
 RestartApplications=no
 
@@ -114,6 +115,25 @@ begin
     WizardForm.NextButton.Caption := SetupMessage(msgButtonNext);
 end;
 
+// ランチャーを「--quit」などのオプションで動かし、終わるまで待つ。
+procedure RunLauncher(ExePath, Option: String);
+var
+  ResultCode: Integer;
+begin
+  Exec(ExePath, Option, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+// 更新の前に、動いているランチャーを終わらせる。常駐していると、ウィンドウを閉じるだけでは終わらない。
+// 前のバージョンの実行ファイルはオプションを知らないことがあるので、これから入れるほうを使う。
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not IsUpdate then
+    Exit;
+  ExtractTemporaryFile('{#ExeName}');
+  RunLauncher(ExpandConstant('{tmp}\{#ExeName}'), '--quit');
+end;
+
 // 動いている実行ファイルは、書き込み用には開けない。
 function IsLauncherRunning: Boolean;
 var
@@ -129,14 +149,16 @@ begin
     end;
 end;
 
-// 更新のときと違い、アンインストールでは Inno Setup がアプリを閉じてくれない。動いたまま進めると
-// 実行ファイルが残るので、閉じてもらう。
+// 動いているランチャーを終わらせ、通知の送り主の登録も消す。それでも動いているものがあれば（別のユーザーが
+// 使っているなど）、そのまま進めると実行ファイルが残るので、閉じてもらう。
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Message: String;
 begin
   if CurUninstallStep <> usAppMutexCheck then
     Exit;
+  if FileExists(ExpandConstant('{app}\{#ExeName}')) then
+    RunLauncher(ExpandConstant('{app}\{#ExeName}'), '--uninstall');
   Message := FmtMessage(SetupMessage(msgUninstallAppRunningError), ['{#AppName}']);
   while IsLauncherRunning do
     if SuppressibleMsgBox(Message, mbError, MB_OKCANCEL, IDCANCEL) <> IDOK then

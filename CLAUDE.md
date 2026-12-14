@@ -51,13 +51,18 @@ cargo test --workspace
 - 本物の Factorio やセーブを使って確かめるときは、`FACTORIO_LAUNCHER_DATA_DIR` と `FACTORIO_LAUNCHER_MAIN_DIR` の両方を一時フォルダに向ける。
   後のほうを忘れると、標準プロファイルの操作が本物の `%APPDATA%\Factorio` を書き換える。標準プロファイルのほかの処理
   （取り込み・`shared/`）は、`%APPDATA%\Factorio` からは読み取るだけにする
+- ランチャーは閉じてもトレイに残り、同じデータフォルダでは 2 つ目が動かない。`cargo run` で作り直す前に、前のものを
+  `cargo run -p factorio-launcher -- --quit` かトレイの「終了」で終わらせる（動いたままだと exe を上書きできない）。
+  exe を直接動かすときは、`--quit` や `--version` を試すだけでも、上の 2 つの環境変数を付ける（知らないオプションは無視して起動する）
+- ウィンドウが隠れている間も動かすものは、`App::ui` ではなく `App::logic` に置く
+- 通知の送り主の登録は `HKCU` に書くので、Claude から直接起動すると Windows に届かない。ターミナルパネルから動かす
 - Mod Portal のトークンは URL に入る。エラー・ログ・テストの出力に URL を出さない。サーバーのパスワードも出さない（`Server` の `Debug` は伏せてある）
 - 通信やファイルのコピーなど時間のかかる処理は、`app/src/jobs.rs` の `Job` で別のスレッドに出す
 - アイコンを変えるときは `crates/app/examples/make_icon.rs` を直して
   `cargo run -p factorio-launcher --example make_icon` で作り直す（インストーラーの絵も一緒にできる）
 - インストーラーは `cargo build --release` の後に `ISCC.exe installer\factorio-launcher.iss` で作る（`target/dist/` にできる）。
   Claude から直接起動すると、`%LOCALAPPDATA%`・スタートメニュー・レジストリへの書き込みもずれるので、ターミナルパネルから動かす。
-  最後の画面からランチャーが起動するので、`FACTORIO_LAUNCHER_DATA_DIR` と `FACTORIO_LAUNCHER_MAIN_DIR` を一時フォルダに向けてから始める
+  試すときは、`AppId` と名前を変えた写しを使う（入っている本物を上書きしないため）。最後の画面からランチャーが起動するので、`FACTORIO_LAUNCHER_DATA_DIR` と `FACTORIO_LAUNCHER_MAIN_DIR` を一時フォルダに向けてから始める
 - eframe や wgpu を上げたときは、ランチャーを開いたままインストーラーで更新できるかも確かめる（DESIGN.md の 11 章）
 - `main` への push と PR で CI（fmt / clippy / test / build、Windows）が走る
 - `v*` タグの push で `release.yml` が Windows 版のインストーラーと zip を GitHub Release に上げる。タグを打つ前に `Cargo.toml` の

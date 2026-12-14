@@ -91,6 +91,11 @@ impl DataDir {
         self.root.join("cache").join("portal")
     }
 
+    /// Windows の通知に出すアイコン。通知を出すたびに Windows がここから読む。
+    pub fn notice_icon_file(&self) -> PathBuf {
+        self.root.join("cache").join("notice-icon.png")
+    }
+
     /// 必要なフォルダを作る。
     pub fn ensure(&self) -> Result<()> {
         for dir in [self.profiles_dir(), self.mod_cache_dir()] {

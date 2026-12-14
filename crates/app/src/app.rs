@@ -15,13 +15,14 @@ mod mods_tab;
 mod portal_view;
 mod profile_settings;
 mod profile_view;
+mod resident;
 mod saves_tab;
 
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use eframe::egui::{
@@ -29,7 +30,7 @@ use eframe::egui::{
     PointerButton, Popup, RawInput, Rect, Sense, Ui, vec2,
 };
 use factorio_launcher_core::{
-    DataDir, FactorioInstall, GameProcess, InstallSource, MainData, PlayEntry, Profile,
+    APP_NAME, DataDir, FactorioInstall, GameProcess, InstallSource, MainData, PlayEntry, Profile,
     ProfileStore, Settings, Version, factorio,
     mods::{ModCache, ProfileMods},
     os,
@@ -38,6 +39,7 @@ use factorio_launcher_core::{
 };
 
 use crate::{
+    desktop::{About, Desktop, Notice, NoticeButton},
     icons::{self, Icon},
     images::Images,
     jobs::Job,
@@ -124,7 +126,15 @@ pub struct LauncherApp {
     app_update: Option<AppUpdate>,
     /// 確かめたら、ランチャーは最新だった
     app_is_latest: bool,
-    /// 前のフレームで、ウィンドウが手前にあったか
+    /// ランチャーの更新を最後に確かめた時刻
+    checked_update_at: Option<Instant>,
+    /// トレイ・通知・ほかの起動からの合図。画面だけを動かすときは `None`
+    desktop: Option<Desktop>,
+    /// 閉じられて、トレイに隠れている
+    in_tray: bool,
+    /// 常駐していても、次に閉じるときに終わる
+    quitting: bool,
+    /// 前に動いたときに、ウィンドウが手前にあったか
     focused: bool,
     /// 前のフレームで、入力欄などを選んでいたか
     had_focus: bool,
@@ -180,6 +190,10 @@ impl LauncherApp {
             status_rect: Rect::ZERO,
             app_update: None,
             app_is_latest: false,
+            checked_update_at: None,
+            desktop: None,
+            in_tray: false,
+            quitting: false,
             focused: true,
             had_focus: false,
             ignore_clicks_until: 0.0,
@@ -187,9 +201,6 @@ impl LauncherApp {
         app.detect_factorio();
         app.reload_profiles();
         app.attach_running_game();
-        if app.settings.check_updates {
-            app.check_app_update(false);
-        }
         if !errors.is_empty() {
             app.dialog = Some(Dialog::Error(errors.join("\n")));
         }
@@ -282,7 +293,8 @@ impl LauncherApp {
 
     /// ほかのアプリから戻ってきたら読み直す。エクスプローラーや Factorio でファイルが変わっていることがある。
     fn reload_on_focus(&mut self) {
-        let focused = self.ctx.input(|i| i.focused);
+        // 隠れている間も変わるのは `raw` のほうだけ
+        let focused = self.ctx.input(|i| i.raw.focused);
         if focused && !self.focused && self.foreground.is_none() {
             if self.game.is_none() {
                 self.attach_running_game();
@@ -347,14 +359,17 @@ impl LauncherApp {
     }
 
     pub fn show_error(&mut self, message: String) {
+        self.tell_result("エラー", &message);
         self.dialog = Some(Dialog::Error(message));
     }
 
     /// 操作の結果を少しの間だけ出す。一覧の変化を見れば分かるときは出さない。
     fn notify(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.tell_result(&text, "");
         self.toast = Some(Toast {
             icon: Icon::Check,
-            text: text.into(),
+            text,
             undo: None,
             until: self.ctx.input(|i| i.time) + 5.0,
         });
@@ -504,10 +519,11 @@ impl LauncherApp {
 
     /// ランチャーの新しいバージョンを裏で調べる。`asked` は、利用者がボタンを押したとき。
     fn check_app_update(&mut self, asked: bool) {
+        self.checked_update_at = Some(Instant::now());
         let job = Job::spawn(&self.ctx, CHECK_APP, move |_| {
             let result = update::check();
             Box::new(move |app| match result {
-                Ok(Some(update)) => app.app_update = Some(update),
+                Ok(Some(update)) => app.found_app_update(update),
                 Ok(None) => app.app_is_latest = true,
                 Err(e) if asked => app.show_error(e.to_string()),
                 // 起動したときの確認は、オフラインでも邪魔をしない
@@ -515,6 +531,18 @@ impl LauncherApp {
             })
         });
         self.background.push(job);
+    }
+
+    fn found_app_update(&mut self, update: AppUpdate) {
+        if self.app_update.as_ref() != Some(&update) {
+            self.tell(Notice {
+                about: About::AppUpdate,
+                title: format!("{APP_NAME} {} が公開されました", update.version),
+                body: String::new(),
+                button: Some(NoticeButton::Url("入手", update.url.clone())),
+            });
+        }
+        self.app_update = Some(update);
     }
 
     /// その名前の処理が裏で動いているか。
@@ -542,11 +570,18 @@ impl eframe::App for LauncherApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    /// ウィンドウが隠れている間も呼ばれる。画面を描くことのほかは、ここで行う。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.reload_on_focus();
         self.poll_jobs();
+        self.handle_signals();
+        self.hide_on_close(ctx);
+        self.recheck_app_update();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.images.poll();
         self.finish_rename();
-        self.reload_on_focus();
         self.accept_dropped_files();
 
         self.go_back_by_key();
