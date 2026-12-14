@@ -7,7 +7,7 @@ use factorio_launcher_core::{
     SaveHeader, Server, format, icon,
     import::{self, ImportOptions},
     launch,
-    mods::{Installer, Plan, ProfileMods, Wanted, install, plan},
+    mods::{Installer, Plan, ProfileMods, Wanted, install, plan, settings},
     portal::Credentials,
     saves,
 };
@@ -445,6 +445,29 @@ impl LauncherApp {
             let result = store.duplicate(&source, &name);
             Box::new(move |app| app.after_created(result, Tab::Mods))
         });
+    }
+
+    /// Mod 設定をほかのプロファイルに写す。確認は出さず、元に戻せるようにする。
+    pub(super) fn copy_mod_settings(&mut self, from: &Profile, to: &Profile) {
+        if self.refuse_while_running(to) {
+            return;
+        }
+        match settings::copy(from, to) {
+            Ok(backup) => {
+                let to = to.clone();
+                let text = format!("「{}」に Mod 設定をコピーしました", to.name());
+                self.notify_changed(text, move |app| {
+                    // 戻すまでの間に起動されているかもしれない
+                    if app.refuse_while_running(&to) {
+                        return;
+                    }
+                    if let Err(e) = backup.restore() {
+                        app.report(e);
+                    }
+                });
+            }
+            Err(e) => self.report(e),
+        }
     }
 
     /// 選んだ画像をプロファイルのアイコンにする。読めない画像なら、設定のダイアログにその旨を出す。

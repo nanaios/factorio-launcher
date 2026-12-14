@@ -67,6 +67,9 @@ pub enum Error {
     #[error("{what} に失敗しました: {message}")]
     Network { what: String, message: String },
 
+    #[error("「{0}」には Mod 設定がありません")]
+    NoModSettings(String),
+
     #[error("Mod Portal に「{0}」が見つかりません")]
     ModNotFound(String),
 

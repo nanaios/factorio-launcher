@@ -24,7 +24,9 @@ Rust + [egui](https://github.com/emilk/egui) 製で、UI は Factorio のゲー�
 ## 動作環境
 
 - Windows 10 / 11（Linux / macOS は後回し）
-- Factorio 2.x（Steam 版 2.1 で確認。スタンドアロン版は未確認）
+- Factorio 2.x（Steam 版 2.1 で確認）
+  - 公式サイトのインストーラーで入れたものと GOG 版は、Windows のレジストリから場所を見つけます（実機では未確認）
+  - zip 版を `C:\Program Files\Factorio` 以外に置いたときは、設定の「Factorio」のボタンから「ほかの場所を選ぶ」で `factorio.exe` を選んでください
 
 ## インストール
 
@@ -79,6 +81,9 @@ Rust + [egui](https://github.com/emilk/egui) 製で、UI は Factorio のゲー�
 - プレイ中のプロファイルの Mod は変えられません。終了するときに Factorio が Mod の一覧を書き直すためです
 - 外した Mod の zip はランチャーのキャッシュに残ります。どのプロファイルでも使っていないものは、設定から消せます
 - Mod を外してからセーブを読み込むと、その Mod のものはセーブの中からなくなります
+- 「⋯」の「Mod 設定をコピー」で、開いているプロファイルの Mod 設定をほかのプロファイルに写せます。
+  同じ設定は上書きし、コピー先にしかない設定（コピー元で使っていない Mod のもの）は残します。
+  すぐ後なら「元に戻す」で戻せます。プレイ中のプロファイルには写せません
 
 ### セーブとサーバー
 

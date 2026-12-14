@@ -12,7 +12,7 @@ use crate::{
     Error, MainData, Profile, Result,
     error::IoResultExt,
     fs_util,
-    mods::{ModCache, list},
+    mods::{ModCache, list, settings},
     saves,
 };
 
@@ -81,7 +81,7 @@ pub fn import(
                 Err(e @ Error::InvalidMod { .. }) => skipped.push(e.to_string()),
                 Err(e) => return Err(e),
             }
-        } else if name == list::FILE_NAME || name == "mod-settings.dat" {
+        } else if name == list::FILE_NAME || name == settings::FILE_NAME {
             fs_util::copy_file(path, &dest)?;
         }
     }

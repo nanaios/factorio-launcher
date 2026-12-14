@@ -153,8 +153,28 @@ Mod の zip はハードリンク、セーブはコピーにする。
    `HKCU\Software\Valve\Steam` の `SteamPath`）にある `steamapps\libraryfolders.vdf` からライブラリを列挙し、
    `steamapps\common\Factorio\bin\x64\factorio.exe` を探す（確認済み: Steam 版 2.1.25）
    - `SteamPath` は `c:/program files (x86)/steam` のように小文字・スラッシュ区切りで入っているので、既定のパスを先に試す
-3. スタンドアロン: `C:\Program Files\Factorio\bin\x64\factorio.exe`（`%ProgramFiles%` も見る）
-4. レジストリのアンインストール情報（未実装・未検証）
+3. レジストリのアンインストール情報（`Software\Microsoft\Windows\CurrentVersion\Uninstall` の下）。
+   HKLM の 64 ビット側と 32 ビット側（`WOW6432Node`）、HKCU の 3 か所を見る（HKCU のこのキーは 32 ビットと 64 ビットで分かれていない）
+   - キーの名前か `DisplayName` に `Factorio` が入っている項目を拾い、`InstallLocation` → `Inno Setup: App Path` →
+     `DisplayIcon`（`<インストール先>\bin\x64\Factorio.exe`）の順にインストール先の候補にする。実行ファイルがある最初の候補を使う
+   - 発行元（`Publisher`）では見分けない。公式のインストーラーが書かないため。ランチャー自身（`Factorio Launcher`）も拾うが、
+     実行ファイルがないので外れる
+   - 入手元はキーの名前で見分ける。`Steam App 427520` は Steam、`1238653230_is1` は GOG、ほかはスタンドアロン
+   - Steam の項目は `InstallLocation` が空で、アイコンも Steam のフォルダの `.ico`（確認済み）なので、実際には 2 で見つける
+4. スタンドアロンの既定の場所: `C:\Program Files\Factorio\bin\x64\factorio.exe`（`%ProgramFiles%` も見る）
+
+公式サイトのインストーラーについて分かったこと（デモ版 2.1.23 の `Setup_FactorioDemo_2.1.23.exe` の設定を読んで確認。
+製品版のインストーラーと、実際にインストールしたときのレジストリは未確認）:
+
+- Inno Setup 6.6.1 で作られている。`AppId` が `Factorio` なので、キーは `Factorio_is1` になる
+- 表示名は `AppVerName` の `Factorio version 2.1.23`。`AppPublisher` と `AppVersion` は空なので、`Publisher` と `DisplayVersion` は書かれない
+- 既定のインストール先は `{pf}\Factorio`、64 ビットモード（`x64`）。アイコンは `{app}\bin\x64\Factorio.exe`
+- 管理者の権限で入れ（`PrivilegesRequired=admin`）、ユーザーごとのインストールは選べないように読めた。そうなら
+  キーは HKLM の 64 ビット側にできる（推測。設定の並びから読んだので、外れていても 3 か所とも見るので困らない）
+- 配られているのは zip で、中にインストーラー本体（数 MB）とデータ（`-1.bin`）が分かれて入っている
+
+zip 版はレジストリに何も書かないので、既定の場所以外に置いたときは設定で `factorio.exe` を選んでもらう。
+GOG 版のキー（`1238653230_is1`）は、GOG のインストーラーが Inno Setup で `<製品 ID>_is1` になることからの推測で、未確認。
 
 同じ実行ファイルが複数の経路で見つかったら 1 つにまとめる。設定では見つかったものを並べ、選んだものを使う。
 いちばん先に見つかるものを選んだときは、パスを覚えずに毎回探す。手動指定したパスに Factorio がないときは
@@ -184,6 +204,25 @@ Space Age を持っていない Steam 版では `data\` に `base` と `core` �
 - **対応する Factorio はメジャーバージョン（`2.1`）が完全に同じものだけ**（`0.18` → `1.0` だけ例外）。
   2.1.25 で `factorio_version` が `2.0` の Mod を読ませるとエラーになることを確認した
 - 問題（足りない・無効・バージョン違い・併用不可）のある Mod は一覧で示し、そのままプレイしようとしたら確かめる
+
+### Mod 設定のコピー
+
+Mod タブの「⋯」の「Mod 設定をコピー」で、開いているプロファイルの `mods/mod-settings.dat` をほかのプロファイルに写す
+（実装: `core/src/mods/settings.rs`）。
+
+- コピー先に `mod-settings.dat` がなければ、バイト列をそのままコピーする
+- あれば、読み込んで混ぜる。区分（`startup` / `runtime-global` / `runtime-per-user`）ごとに、同じ名前の設定はコピー元の値にし、
+  コピー先にしかない設定は残す。丸ごと置き換えると、コピー元で使っていない Mod の設定が既定値に戻ってしまうため
+  - 書いた Factorio のバージョン（先頭の 8 バイト）は新しいほうにする。同じならコピー先のまま
+  - 2.1.25 の `%APPDATA%\Factorio` では、`mods/` に Mod が 1 つもないのに、前に使った Mod の設定が入っていた。
+    Factorio が消さずに残すのか、書き直す機会がなかっただけなのかは未検証
+  - 既定値のままの設定もファイルに書くかは未検証（上のファイルには、既定値らしい値も並んでいた）。
+    書かないなら、コピー元で既定値に戻した設定は、コピー先の値が残る
+- 確認は出さず、書き換える前の中身を覚えて「元に戻す」で戻せるようにする。もともとなければ、戻すときに消す
+- プレイ中のプロファイルには写さない（Factorio が書き直すことがあるため）。コピー元はプレイ中でもよい
+- 形は wiki の「Mod settings file format」「Property tree」による。読んで書き戻すと元と同じバイト列になることを、
+  2.1.25 が書いたファイルで確かめた。整数の設定は符号付き整数（型 6）で入っていた。読めないファイルは書き換えない
+- 標準プロファイルにも写せる（ランチャーを使わないときの Factorio にも効く）。利用者が選んだときだけ書き換える
 
 ### 依存関係の書き方
 
@@ -521,3 +560,4 @@ GitHub のランナーは MSVC 版の Rust でビルドする。そのままで�
 - [x] **M9 画面の整理**: プロファイルの一覧・中身・Mod を探す画面を分け、細かい操作を右クリックのメニューに移す
 - [x] **M10 インストーラー**: Windows 版のインストーラー（11 章）
 - [x] **M11 常駐と通知**: トレイへの常駐、1 つだけ動かすこと、Windows の通知（9 章）
+- [x] **M12 Mod 設定のコピー**: プロファイルの間で `mod-settings.dat` を写す（6 章）
