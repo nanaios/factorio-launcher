@@ -359,7 +359,7 @@ impl LauncherApp {
     }
 
     pub fn show_error(&mut self, message: String) {
-        self.tell_result("エラー", &message);
+        self.tell_result("エラーが起きました", &message);
         self.dialog = Some(Dialog::Error(message));
     }
 

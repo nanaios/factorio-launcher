@@ -6,7 +6,7 @@ use eframe::egui::{self, ViewportCommand};
 use factorio_launcher_core::{instance::FirstInstance, os};
 
 use super::{CHECK_APP, LauncherApp, dialogs::Dialog};
-use crate::desktop::{About, Desktop, Notice, NoticeButton, Signal};
+use crate::desktop::{About, Desktop, Notice, Signal};
 
 /// 常駐している間に、ランチャーの更新を確かめる間隔。
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -96,11 +96,14 @@ impl LauncherApp {
         if !self.settings.told_resident
             && let Some(desktop) = &mut self.desktop
         {
+            // 終了のボタンは付けない。一度しか出ないので、次からも使えるトレイのメニューを教える
             desktop.notify(&Notice {
                 about: About::Resident,
-                title: "トレイで動いています".to_owned(),
-                body: String::new(),
-                button: Some(NoticeButton::Signal("終了する", Signal::Quit)),
+                title: "トレイで待機しています".to_owned(),
+                body: "ウィンドウを閉じても終了しません。トレイのアイコンを右クリックすると、\
+                       プロファイルの起動や終了ができます。"
+                    .to_owned(),
+                button: None,
             });
             self.settings.told_resident = true;
             self.save_settings();
