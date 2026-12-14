@@ -51,7 +51,7 @@ impl LauncherApp {
         match error {
             Error::Cancelled => {}
             Error::NoCredentials | Error::LoginRejected => {
-                self.tell_result("Mod Portal", error.to_string());
+                self.tell_result("Mod Portal にログインしてください", error.to_string());
                 self.dialog = Some(Dialog::Login(error.to_string()));
             }
             error => self.show_error(error.to_string()),
@@ -143,8 +143,8 @@ impl LauncherApp {
                 let without_steam = match result {
                     Ok(true) => None,
                     Err(Error::Cancelled) => return,
-                    Ok(false) => Some("Steam なしで起動しました".to_owned()),
-                    Err(e) => Some(format!("Steam なしで起動しました（{e}）")),
+                    Ok(false) => Some("Steam なしで Factorio を起動しました".to_owned()),
+                    Err(e) => Some(format!("Steam なしで Factorio を起動しました（{e}）")),
                 };
                 app.launch(&install, profile, &target);
                 // 起動すると前の知らせは消えるので、その後に出す
@@ -235,7 +235,7 @@ impl LauncherApp {
             let open_log = Signal::OpenLog(profile_id.to_owned());
             self.tell(Notice {
                 about: About::Game,
-                title: "Factorio の異常終了".to_owned(),
+                title: "Factorio が異常終了しました".to_owned(),
                 body: match &reason {
                     Some(reason) => format!("{name}\n{reason}"),
                     None => format!("{name}\n終了コード {code}"),
@@ -365,7 +365,7 @@ impl LauncherApp {
     /// 頼まれたとおりのものだけを入れるならそのまま進め、ほかにも変わるものがあれば確認を出す。
     fn confirm_plan(&mut self, target: PlanTarget, plan: Plan) {
         if plan.is_empty() && plan.problems.is_empty() {
-            self.notify("すでに最新です");
+            self.notify("変更が必要な Mod はありません");
             return;
         }
         let is_simple = plan.problems.is_empty()
@@ -393,7 +393,7 @@ impl LauncherApp {
                 enable.dedup();
                 disable = off;
             }
-            self.tell_result("Mod の変更", "確認を待っています");
+            self.tell_result("Mod の変更を確認してください", "");
             self.dialog = Some(Dialog::ConfirmPlan {
                 target,
                 plan,
