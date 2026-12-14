@@ -18,6 +18,7 @@ mod profile_view;
 mod resident;
 mod saves_tab;
 mod self_update;
+mod tray_menu;
 
 use std::{
     collections::HashMap,
@@ -52,6 +53,7 @@ use dialogs::Dialog;
 use portal_view::PortalView;
 use profile_settings::Rename;
 use saves_tab::SavesView;
+use tray_menu::TrayMenu;
 
 /// ランチャーの更新を裏で調べる処理の名前。
 const CHECK_APP: &str = "更新の確認";
@@ -133,6 +135,8 @@ pub struct LauncherApp {
     desktop: Option<Desktop>,
     /// 閉じられて、トレイに隠れている
     in_tray: bool,
+    /// トレイのアイコンの右クリックで開いたメニュー
+    tray_menu: Option<TrayMenu>,
     /// 常駐していても、次に閉じるときに終わる
     quitting: bool,
     /// 前に動いたときに、ウィンドウが手前にあったか
@@ -194,6 +198,7 @@ impl LauncherApp {
             checked_update_at: None,
             desktop: None,
             in_tray: false,
+            tray_menu: None,
             quitting: false,
             focused: true,
             had_focus: false,
@@ -564,7 +569,6 @@ impl eframe::App for LauncherApp {
         self.reload_on_focus();
         self.poll_jobs();
         self.handle_signals();
-        self.update_tray_menu();
         self.hide_on_close(ctx);
         self.recheck_app_update();
     }
@@ -592,6 +596,8 @@ impl eframe::App for LauncherApp {
         self.show_dialog(&ctx);
         self.show_progress(&ctx);
         self.show_toast(&ctx);
+        // 別のウィンドウなので、最後に描く
+        self.show_tray_menu(&ctx);
         self.had_focus = ctx.memory(|m| m.focused().is_some());
         // 進み具合の表示がないまま長く待つことはないが、念のためときどき見る
         if self.foreground.is_some() {
