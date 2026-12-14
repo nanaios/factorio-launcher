@@ -227,7 +227,6 @@ mod platform {
         menu: Option<Menu>,
         /// 1 つ前に付けたメニュー。開いている間に作り直しても、Windows が使っているものを消さないよう、
         /// 次に作り直すまで持っておく
-        #[expect(dead_code, reason = "持っておくだけ")]
         previous: Option<Menu>,
     }
 
