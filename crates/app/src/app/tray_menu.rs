@@ -8,9 +8,15 @@
 //! `RequestPaintWhileHidden` で 1 回呼ばせる。開いた後は、子のウィンドウが見えている間、
 //! eframe が隠れている親の `App::ui` も呼び続ける。
 //!
-//! ウィンドウは隠して作り、今の大きさで一度描けてから見せる。winit（0.30）は Windows で、
-//! 見えるウィンドウを作ると、大きさと位置を当てる前に既定の場所で見せてしまう。
-//! そのままだと、右クリックのたびに画面の隅に何も描いていない窓が一瞬出る。
+//! Windows で何も描いていない白い窓が見えないよう、見せるまでに段階（[`Stage`]）を踏む。
+//! - 隠して作る。winit（0.30）は、見えるウィンドウを作ると、大きさと位置を当てる前に
+//!   既定の場所で見せてしまう（v0.4.0 では画面の左上に白い窓が出た）
+//! - 画面の外で見せて描き、描けてから正しい場所へ動かす。隠れている間に描いたものは、
+//!   見せたときに残っておらず、その場で見せると次に描くまで白く見える（v0.4.0 の後に分かった）。
+//!   見えているウィンドウは、動かしても描いたものが残る
+//!
+//! eframe は、ウィンドウの大きさ・位置・見せる/隠すの変更を、描いた後で当てる。
+//! そのため段階は、描くたびに 1 つずつ進める。
 
 use std::{cmp::Reverse, time::Duration};
 
@@ -56,10 +62,31 @@ pub(super) struct TrayMenu {
     focused: bool,
     /// 最後にマウスが乗っていた時刻（egui の時計）。まだ描いていなければ `None`
     touched_at: Option<f64>,
-    /// 隠したまま描いたときの大きさ。この大きさのまま次も描くなら、見せてよい
-    painted: Option<Vec2>,
-    /// もう見せた
-    shown: bool,
+    /// どこまで見せたか
+    stage: Stage,
+}
+
+/// メニューのウィンドウを見せるまでの段階。描くたびに 1 つ進む。モジュールの説明を参照。
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// 1 回目: 画面の外に隠したまま作り、中身の高さを測る
+    Hidden,
+    /// 2 回目: 測った高さにして、画面の外で見せる
+    Offscreen,
+    /// 3 回目: 画面の外で、見えた状態で描く
+    Painted,
+    /// 4 回目から: 正しい場所で見せる
+    Shown,
+}
+
+impl Stage {
+    fn next(self) -> Self {
+        match self {
+            Self::Hidden => Self::Offscreen,
+            Self::Offscreen => Self::Painted,
+            Self::Painted | Self::Shown => Self::Shown,
+        }
+    }
 }
 
 /// メニューで選ばれたこと。
@@ -85,7 +112,7 @@ impl LauncherApp {
             menu.at = at;
             menu.focused = false;
             menu.touched_at = None;
-            if menu.shown {
+            if menu.stage == Stage::Shown {
                 self.ctx
                     .send_viewport_cmd_to(menu_id(), ViewportCommand::Focus);
             }
@@ -95,8 +122,7 @@ impl LauncherApp {
                 height: None,
                 focused: false,
                 touched_at: None,
-                painted: None,
-                shown: false,
+                stage: Stage::Hidden,
             });
         }
         // ウィンドウが隠れていても、次は `App::ui` を呼んでもらう
@@ -115,11 +141,12 @@ impl LauncherApp {
             menu.height
                 .unwrap_or_else(|| estimated_height(profiles.len())),
         );
-        // 前に隠したまま同じ大きさで描けていれば、今回の分を描いてから見せる
-        let painted = menu
-            .painted
-            .is_some_and(|p| (p - size).abs().max_elem() < 0.5);
-        let visible = menu.shown || painted;
+        let stage = menu.stage;
+        let position = if stage == Stage::Shown {
+            place(ctx, menu.at, size)
+        } else {
+            offscreen(ctx, menu.at)
+        };
         let builder = ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_decorations(false)
@@ -127,14 +154,14 @@ impl LauncherApp {
             .with_taskbar(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_active(true)
-            .with_visible(visible)
+            .with_visible(stage != Stage::Hidden)
             .with_inner_size(size)
-            .with_position(place(ctx, menu.at, size));
+            .with_position(position);
         let choice = ctx
             .show_viewport_immediate(menu_id(), builder, |ui, _| self.tray_menu_ui(ui, &profiles));
         let Some(choice) = choice else {
             if let Some(menu) = &mut self.tray_menu {
-                reveal(ctx, menu, size, visible);
+                advance(ctx, menu);
             }
             return;
         };
@@ -260,20 +287,19 @@ impl LauncherApp {
     }
 }
 
-/// 隠したまま描いた後は、もう 1 回描いて見せる。見せたら、フォーカスを渡す。
-fn reveal(ctx: &egui::Context, menu: &mut TrayMenu, size: Vec2, visible: bool) {
-    if visible {
-        if !menu.shown {
-            menu.shown = true;
-            // winit は、見えないウィンドウにはフォーカスを渡さない
-            ctx.send_viewport_cmd_to(menu_id(), ViewportCommand::Focus);
-        }
-    } else {
-        menu.painted = Some(size);
-        // 子のウィンドウも隠れているので、頼まないと `App::ui` は呼ばれない
-        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
-        ctx.request_repaint();
+/// 描いた後で、見せるまでの段階を 1 つ進める。
+fn advance(ctx: &egui::Context, menu: &mut TrayMenu) {
+    if menu.stage == Stage::Shown {
+        return;
     }
+    if menu.stage == Stage::Painted {
+        // 見えた後で渡す。winit は、見えないウィンドウにはフォーカスを渡さない
+        ctx.send_viewport_cmd_to(menu_id(), ViewportCommand::Focus);
+    }
+    menu.stage = menu.stage.next();
+    // 待たずに次を描く。1 回目の後は子のウィンドウも隠れているので、頼まないと `App::ui` は呼ばれない
+    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+    ctx.request_repaint();
 }
 
 /// 下のボタンの行。Factorio のダイアログと同じく、左右に置いて間をつまみの縦縞で埋める。
@@ -330,6 +356,15 @@ fn estimated_height(profiles: usize) -> f32 {
         profiles as f32 * ROW_HEIGHT + f32::from(LIST_INSET) * 2.0 + GAP
     };
     MARGIN_TOP + TITLE_BAR + GAP + list + BUTTONS + MARGIN_BOTTOM
+}
+
+/// 見せる前に置いておく、画面の外の位置（ポイント）。
+///
+/// 横はメニューを出す場所にそろえ、ずっと上に置く。ウィンドウの拡大率はいちばん近い画面のものになるので、
+/// 画面を縦に並べていなければ、出す場所と同じ画面の拡大率で描ける。
+fn offscreen(ctx: &egui::Context, at_pixels: Pos2) -> Pos2 {
+    let at = at_pixels / ctx.pixels_per_point();
+    pos2(at.x, -10_000.0)
 }
 
 /// メニューの左上の位置（ポイント）。Windows のメニューと同じく、マウスの位置を左下の角にして上に開く。
