@@ -9,11 +9,11 @@ use factorio_launcher_core::{
     Profile,
     factorio::EXPANSION_MODS,
     format,
-    mods::{InstalledMod, ProfileMods},
+    mods::{InstalledMod, ProfileMods, settings},
     portal::Portal,
 };
 
-use super::{LauncherApp, actions::CHECK_MODS};
+use super::{LauncherApp, actions::CHECK_MODS, dialogs::Dialog};
 use crate::{
     icons::Icon,
     skin::Backdrop,
@@ -43,6 +43,8 @@ pub(super) enum ModsAction {
     AddZip,
     CheckUpdates,
     SetAll(bool),
+    /// Mod 設定をほかのプロファイルに写す
+    CopySettings,
     OpenFolder,
 }
 
@@ -64,6 +66,9 @@ impl LauncherApp {
         item(ui, any && !running, "すべて有効", ModsAction::SetAll(true));
         item(ui, any && !running, "すべて無効", ModsAction::SetAll(false));
         menu_gap(ui);
+        // 写す先は、ほかのプロファイルを選ぶダイアログで決める
+        let can_copy = self.profiles.len() > 1 && settings::file(profile).is_file();
+        item(ui, can_copy, "Mod 設定をコピー", ModsAction::CopySettings);
         item(ui, true, "フォルダを開く", ModsAction::OpenFolder);
         action
     }
@@ -82,6 +87,11 @@ impl LauncherApp {
             ModsAction::CheckUpdates => self.check_mod_updates(profile),
             ModsAction::SetAll(enabled) => {
                 self.change_mods(|mods| mods.set_all_enabled(enabled).map(|()| None));
+            }
+            ModsAction::CopySettings => {
+                self.dialog = Some(Dialog::CopyModSettings {
+                    from: profile.clone(),
+                });
             }
             ModsAction::OpenFolder => {
                 // 標準プロファイルでは、一度も起動していないとまだない

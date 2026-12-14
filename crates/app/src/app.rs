@@ -377,9 +377,23 @@ impl LauncherApp {
 
     /// 確認を出さずに消したものの名前を、「元に戻す」と一緒に出す。
     fn notify_removed(&mut self, name: impl Into<String>, undo: impl FnOnce(&mut Self) + 'static) {
+        self.notify_undoable(Icon::Trash, name.into(), undo);
+    }
+
+    /// 確認を出さずに書き換えたことを、「元に戻す」と一緒に出す。
+    fn notify_changed(&mut self, text: impl Into<String>, undo: impl FnOnce(&mut Self) + 'static) {
+        self.notify_undoable(Icon::Check, text.into(), undo);
+    }
+
+    fn notify_undoable(
+        &mut self,
+        icon: Icon,
+        text: String,
+        undo: impl FnOnce(&mut Self) + 'static,
+    ) {
         self.toast = Some(Toast {
-            icon: Icon::Trash,
-            text: name.into(),
+            icon,
+            text,
             undo: Some(Box::new(undo)),
             until: self.ctx.input(|i| i.time) + 10.0,
         });
