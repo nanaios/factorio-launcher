@@ -68,6 +68,10 @@ pub(super) enum Dialog {
         /// コピー元のプロファイルの ID
         from: String,
     },
+    /// Mod 設定を、どのプロファイルに写すか
+    CopyModSettings {
+        from: Profile,
+    },
     Backups {
         selected: Option<EntryKey>,
     },
@@ -292,6 +296,7 @@ impl LauncherApp {
             } => plan_dialog(ctx, target, plan, enable, disable),
             Dialog::Server(form) => server_dialog(ctx, form),
             Dialog::Copy { entry, from } => self.copy_dialog(ctx, entry, from),
+            Dialog::CopyModSettings { from } => self.copy_mod_settings_dialog(ctx, from),
             Dialog::Backups { selected } => self.backups_dialog(ctx, selected),
             Dialog::ProfileSettings { id, icon_error } => {
                 self.profile_settings_dialog(ctx, id, icon_error.as_deref())
@@ -608,9 +613,36 @@ impl LauncherApp {
 
     /// コピー先のプロファイルを選ぶ。選んだらすぐにコピーする。
     fn copy_dialog(&mut self, ctx: &egui::Context, entry: &PlayEntry, from: &str) -> Action {
-        let mut target = None;
         let title = format!("「{}」のコピー先", entry.name());
-        let (back, close) = dialog(ctx, "copy", &title, 400.0, |ui| {
+        match self.target_dialog(ctx, &title, from) {
+            Ok(target) => {
+                let entry = entry.clone();
+                Action::run(move |app| app.copy_entry(&entry, target))
+            }
+            Err(closed) => Action::close_or_keep(closed),
+        }
+    }
+
+    /// Mod 設定を写す先のプロファイルを選ぶ。選んだらすぐに写す（「元に戻す」で戻せる）。
+    fn copy_mod_settings_dialog(&mut self, ctx: &egui::Context, from: &Profile) -> Action {
+        match self.target_dialog(ctx, "Mod 設定のコピー先", &from.id) {
+            Ok(target) => {
+                let from = from.clone();
+                Action::run(move |app| app.copy_mod_settings(&from, &target))
+            }
+            Err(closed) => Action::close_or_keep(closed),
+        }
+    }
+
+    /// `from` のほかのプロファイルを並べ、選ばれたものを返す。選ばれなければ、閉じられたかを返す。
+    fn target_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        title: &str,
+        from: &str,
+    ) -> Result<Profile, bool> {
+        let mut target = None;
+        let (back, close) = dialog(ctx, "copy", title, 400.0, |ui| {
             deep_panel(ui, Backdrop::Frame, 0, |ui| {
                 ScrollArea::vertical()
                     .max_height(320.0)
@@ -629,13 +661,7 @@ impl LauncherApp {
             });
             dialog_back(ui)
         });
-        match target {
-            Some(target) => {
-                let entry = entry.clone();
-                Action::run(move |app| app.copy_entry(&entry, target))
-            }
-            None => Action::close_or_keep(back || close),
-        }
+        target.ok_or(back || close)
     }
 
     /// セーブのバックアップの一覧。選んだものを元に戻す。
