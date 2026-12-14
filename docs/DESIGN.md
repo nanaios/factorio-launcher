@@ -98,6 +98,16 @@ write-data=C:\Users\<user>\AppData\Roaming\factorio-launcher\profiles\<id>
   「はい」で何がリセットされるか（Steam Cloud の側にも及ぶか）と、プロファイルで変えた設定が Steam Cloud を通してほかに広がるかは未検証
 - プロファイルのセーブは Steam Cloud に同期されない。標準プロファイルのセーブ（`%APPDATA%\Factorio\saves\*.zip`）は、
   直接起動しても終わったときに Steam が同期する（Steam の `logs\cloud_log.txt` で確認）。起動する前にほかの PC の新しいセーブを取ってくるかは未検証
+- **Steam 版を起動する前に Steam が止まっていれば、ランチャーが `steam.exe -silent`（ウィンドウを出さない）で起動し、
+  ログインが済むまで待つ**（実装: `core/src/steam.rs`）。Steam なしでも遊べる（下）が、Steam Cloud が使われないため
+  - Steam の状態は、Steam が書くレジストリ `HKCU\Software\Valve\Steam\ActiveProcess` の `pid`（動いている Steam のプロセス）と
+    `ActiveUser`（ログインしているアカウント。していなければ 0）で見る。`steam.exe` の場所は `HKCU\Software\Valve\Steam` の `SteamExe`
+  - 待っている間は進み具合のダイアログを出し、「中止」で起動をやめられる。起動を頼んでから 60 秒で動き出さなければ、
+    Steam なしで起動して知らせる。動き出した後のログインは、利用者がログインの画面を操作していることがあるので、時間を区切らない
+  - 2.1.25 で確認: Steam を終了すると `pid` と `ActiveUser` は 0 に戻る。`-silent` で起動してから約 6 秒でログインまで済み、
+    すぐに起動した Factorio は Steam API の初期化に成功して Steam Cloud を使った（ログに `Cloud player-data.json available`）
+  - 毎回警告を出す案もあったが、Steam 版はふつうなので読まれなくなり、9 章の「画面に説明を書かない」ともぶつかるのでやめた。
+    Steam Cloud の `player-data.json` を `shared/` で配る案も、トークンのコピーが増えるのでやめた
 - Steam が起動していなくても、`SteamAppId` を付けて起動すれば、Steam を立ち上げずにそのまま遊べる。終了コードは 0 で、
   ログに `Error SteamContextInterface.cpp:60: Steam API could not be initialized: ...` の行が 1 つ残る
   （異常終了したときにほかのエラーの行がなければ、これが理由として出る）
@@ -201,6 +211,13 @@ Space Age を持っていない Steam 版では `data\` に `base` と `core` �
 - 有効にするときは、入っている必須の依存 Mod も一緒に有効にする。無効にするときは何もせず、足りなくなった Mod に警告を出す
 - 展開したフォルダのままの Mod（開発中のもの）は一覧に出すが、置き換えたり消したりはしない
 - Mod を外すときは確認を出さず、直後に元に戻せるようにする。zip をキャッシュに入れてから外すので、いつでも入れ直せる
+- Factorio がゲーム内（Mod 画面やサーバーとの同期）で落とした zip は、キャッシュを通らずにふつうのファイルとして置かれる。
+  Factorio が終わった後に、キャッシュとつながっていない zip を探してそろえる（`ModCache::adopt`）
+  - キャッシュに同じ名前とバージョンのものがあり、中身がバイト単位で同じなら、プロファイルの zip をそれへのハードリンクに置き換える。
+    なければ、キャッシュの側からハードリンクを張る。中身が違うものと、ハードリンクを張れない（別のドライブ）ものには触らない
+  - ハードリンクかどうかは `same-file` で見分ける。キャッシュに同じファイル名で同じファイルがあれば、zip を開かずに飛ばす
+  - 標準プロファイルの Mod には触らない（利用者の操作なしに書き換えないため）
+  - 実機で確認: サーバーとの同期で Factorio が落とした flib と Rate Calculator が、終了した後にキャッシュと同じファイルになった
 - **対応する Factorio はメジャーバージョン（`2.1`）が完全に同じものだけ**（`0.18` → `1.0` だけ例外）。
   2.1.25 で `factorio_version` が `2.0` の Mod を読ませるとエラーになることを確認した
 - 問題（足りない・無効・バージョン違い・併用不可）のある Mod は一覧で示し、そのままプレイしようとしたら確かめる
@@ -291,7 +308,7 @@ Mod タブの「⋯」の「Mod 設定をコピー」で、開いているプロ
   - 確認したこと（2.1.25。手元に立てた、パスワード付きのサーバー）: Mod が違うと、最初の接続は断られる（ログは `Connection refused`）。
     合わせると、足りない Mod は Factorio が Mod Portal から `temp\` に落として `mods/` に入れ、無効な Mod は有効にする。
     そのあと `--wait-to-close` `--mp-connect` `--password` を付けて自分を再起動し、そのままサーバーに入る
-  - Factorio が落とした zip はふつうのファイルで、ランチャーのキャッシュには入らない（ハードリンクにならない）
+  - Factorio が落とした zip はふつうのファイルで、ランチャーのキャッシュには入らない。終わった後にランチャーがキャッシュにそろえる（6 章）
   - 今の Mod を変えたくないときのために、サーバーの「プロファイルを作る」で分けられる。サーバーだけを登録した Mod のないプロファイルになる
   - 公開サーバーの Mod の一覧は `multiplayer.factorio.com` の API でも取れるが、ログインが要り、公開サーバーにしか使えないので使わない
 
@@ -496,7 +513,7 @@ Windows の通知は [`oshirase`](https://github.com/nanaios/oshirase)（nanaios
 `serde` / `serde_json` / `toml`（設定とメタデータ）、`dirs`（`%APPDATA%` の場所）、`jiff`（日時）、
 `thiserror`（エラー型）、`winreg`（Windows のみ。Steam の場所）、`zip`（セーブ・Mod の読み取り）、`ureq`（Mod Portal・更新の確認）、
 `sha1`（ダウンロードの照合）、`trash`（ごみ箱に移す・戻す）、`image`（core はアイコンに選んだ画像の変換、app は表示する画像の読み込み）、`rfd`（ファイル選択ダイアログ。app のみ）、
-`interprocess`（1 つだけ動かすための名前付きパイプ）、
+`interprocess`（1 つだけ動かすための名前付きパイプ）、`same-file`（ハードリンクかどうかの判定）、
 `winit`（ウィンドウのアイコン。app の Windows のみ。eframe が使っているものと同じ版）、`tray-icon`（トレイ。app の Windows のみ）、
 `oshirase`（通知。app の Windows のみ）、
 `winresource`（アイコンの埋め込み。ビルド時のみ）、`tempfile`（テストのみ）
