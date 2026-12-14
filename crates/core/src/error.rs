@@ -82,7 +82,7 @@ pub enum Error {
     #[error("Mod Portal のログインが無効になっています")]
     LoginRejected,
 
-    #[error("ダウンロードした {0} が壊れています（SHA-1 が一致しません）")]
+    #[error("ダウンロードした {0} が壊れています（ハッシュが一致しません）")]
     ChecksumMismatch(String),
 
     #[error("中止しました")]

@@ -92,6 +92,8 @@ pub(super) enum Dialog {
         reason: Option<String>,
     },
     Settings(SettingsForm),
+    /// ランチャーの新しいバージョン
+    AppUpdate,
     /// Mod Portal にログインしていない
     Login(String),
     Error(String),
@@ -310,6 +312,7 @@ impl LauncherApp {
                 game_failed_dialog(ctx, *code, log, reason.as_deref())
             }
             Dialog::Settings(form) => self.settings_dialog(ctx, form),
+            Dialog::AppUpdate => self.app_update_dialog(ctx),
             Dialog::Login(message) => self.login_dialog(ctx, message),
             Dialog::Error(message) => error_dialog(ctx, message),
         };
@@ -489,9 +492,10 @@ impl LauncherApp {
                     ui.horizontal(|ui| {
                         ui.label(update::current_version().to_string());
                         if let Some(update) = &self.app_update {
-                            let button = FButton::confirm(format!("{} を入手", update.version));
+                            let button =
+                                FButton::confirm(format!("新しいバージョン {}", update.version));
                             if ui.add(button.small()).clicked() {
-                                self.open_url(update.url.clone());
+                                action = Action::run(LauncherApp::open_app_update);
                             }
                         } else if self.is_working(CHECK_APP) {
                             let (rect, _) =

@@ -60,7 +60,7 @@ impl LauncherApp {
             if let Some(update) = &self.app_update {
                 let label = format!("新しいバージョン {}", update.version);
                 if ui.add(FButton::confirm(label)).clicked() {
-                    self.open_url(update.url.clone());
+                    self.open_app_update();
                 }
             }
         });

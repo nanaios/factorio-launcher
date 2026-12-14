@@ -38,7 +38,7 @@ pub(super) enum PlanTarget {
 
 impl LauncherApp {
     /// 操作を止めて進み具合を見せながら、別のスレッドで行う。
-    fn run_foreground(
+    pub(super) fn run_foreground(
         &mut self,
         title: impl Into<String>,
         work: impl FnOnce(&JobHandle) -> Finish + Send + 'static,
@@ -722,7 +722,7 @@ fn report(job: &JobHandle, p: &install::Progress) {
     );
 }
 
-fn fraction(done: u64, total: u64) -> Option<f32> {
+pub(super) fn fraction(done: u64, total: u64) -> Option<f32> {
     #[expect(clippy::cast_precision_loss, reason = "表示用なので丸めてよい")]
     (total > 0).then(|| done as f32 / total as f32)
 }

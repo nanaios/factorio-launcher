@@ -21,6 +21,8 @@ pub enum Signal {
     OpenLog(String),
     /// トレイのアイコンが右クリックされた。メニューを開く。場所は画面の画素で数えたマウスの位置
     TrayMenu { x: i32, y: i32 },
+    /// ランチャーの更新のダイアログを出す
+    Update,
 }
 
 /// 通知に付ける文字列の、[`Signal::OpenLog`] の頭
@@ -35,6 +37,7 @@ impl Signal {
             // トレイのメニューは通知には付けないが、付けられてもウィンドウを出すだけにする
             Self::Show | Self::TrayMenu { .. } => "show".to_owned(),
             Self::Quit => "quit".to_owned(),
+            Self::Update => "update".to_owned(),
             Self::OpenLog(id) => format!("{LOG_PREFIX}{id}"),
         }
     }
@@ -44,6 +47,7 @@ impl Signal {
         match action.strip_prefix(LOG_PREFIX) {
             Some(id) => Self::OpenLog(id.to_owned()),
             None if action == "quit" => Self::Quit,
+            None if action == "update" => Self::Update,
             None => Self::Show,
         }
     }

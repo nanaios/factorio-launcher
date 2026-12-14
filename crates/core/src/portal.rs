@@ -14,7 +14,7 @@ use std::{
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
-use sha1::{Digest as _, Sha1};
+use sha1::{Digest, Sha1};
 
 use crate::{
     DataDir, Error, MainData, Result, Version, error::IoResultExt, fs_util, mods::info,
@@ -421,7 +421,7 @@ impl Portal {
         if let Some(parent) = part.parent() {
             fs::create_dir_all(parent).at(parent)?;
         }
-        let result = save_body(body, &part, total, progress, cancel, &what);
+        let result = save_body::<Sha1>(body, &part, total, progress, cancel, &what);
         let verified = result.and_then(|sha1| {
             if release.sha1.eq_ignore_ascii_case(&sha1) {
                 fs::rename(&part, dest).at(dest)
@@ -479,7 +479,7 @@ pub(crate) fn parse_json<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Resul
 }
 
 /// 通信のエラーを見せられる文にする。URL にはトークンが入ることがあるので、URL は載せない。
-fn network_error(what: &str, error: &ureq::Error) -> Error {
+pub(crate) fn network_error(what: &str, error: &ureq::Error) -> Error {
     let message = match error {
         ureq::Error::StatusCode(404) => NOT_FOUND.to_owned(),
         ureq::Error::StatusCode(code) => format!("サーバーがエラーを返しました（{code}）"),
@@ -496,8 +496,8 @@ fn network_error(what: &str, error: &ureq::Error) -> Error {
     }
 }
 
-/// 本文をファイルに書きながら SHA-1 を計算する。
-fn save_body(
+/// 本文をファイルに書きながら、ハッシュ（16 進）を計算する。
+pub(crate) fn save_body<H: Digest>(
     body: ureq::Body,
     part: &Path,
     total: Option<u64>,
@@ -507,7 +507,7 @@ fn save_body(
 ) -> Result<String> {
     let mut reader = body.into_reader();
     let mut file = fs::File::create(part).at(part)?;
-    let mut hasher = Sha1::new();
+    let mut hasher = H::new();
     let mut received = 0;
     let mut buffer = vec![0; 64 * 1024];
     progress(0, total);
