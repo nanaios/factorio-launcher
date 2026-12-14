@@ -91,11 +91,13 @@ fn claim_instance() -> Option<Option<FirstInstance>> {
     }
 }
 
-/// 描画の設定。Windows では候補から OpenGL を外し、DirectX 12 か Vulkan で描く。
+/// 描画の設定。Windows では DirectX 12 で描く。
 ///
-/// OpenGL が候補にあると、使わなくても wgpu が準備用の隠しウィンドウを作る。このウィンドウはメッセージに答えないので、
-/// 終わってよいかを聞いてから閉じるもの（インストーラーでの更新など）が、ランチャーを閉じられなくなる。
-/// wgpu 31 では直っている（gfx-rs/wgpu#10505）ので、eframe がそれを使うようになったら、この関数ごと外せる。
+/// - Vulkan で描くと、ウィンドウを見せた直後に、次に描くまで中身が真っ白になる。トレイのメニューを開くたびに
+///   白く光って見えた（Intel Iris Xe で確認。既定では Vulkan が選ばれていた）。DirectX 12 では出ない
+/// - OpenGL が候補にあると、使わなくても wgpu が準備用の隠しウィンドウを作る。このウィンドウはメッセージに答えないので、
+///   終わってよいかを聞いてから閉じるもの（インストーラーでの更新など）が、ランチャーを閉じられなくなる
+///   （wgpu 31 で直っている。gfx-rs/wgpu#10505）
 ///
 /// DirectX 12 は Windows 10 以降に必ずあり、対応する GPU がなくてもソフトウェアで描ける。
 fn wgpu_options() -> WgpuConfiguration {
@@ -104,7 +106,7 @@ fn wgpu_options() -> WgpuConfiguration {
         && let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup
     {
         // 環境変数 `WGPU_BACKEND` で選ばれていれば、それに従う
-        setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::PRIMARY);
+        setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::DX12);
     }
     options
 }
