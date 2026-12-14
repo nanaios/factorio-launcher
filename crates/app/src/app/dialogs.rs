@@ -501,9 +501,16 @@ impl LauncherApp {
                             }
                         }
                     });
-                    let label = "起動したときに更新を確認";
+                    let label = "更新を自動で確認";
                     if checkbox(ui, &mut self.settings.check_updates, label).changed() {
                         action = Action::keep_and(LauncherApp::save_settings);
+                    }
+                    let label = "閉じてもトレイに常駐";
+                    if cfg!(windows) && checkbox(ui, &mut self.settings.resident, label).changed() {
+                        action = Action::keep_and(|app| {
+                            app.save_settings();
+                            app.apply_resident();
+                        });
                     }
                 });
             });

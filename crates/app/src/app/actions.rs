@@ -13,7 +13,10 @@ use factorio_launcher_core::{
 };
 
 use super::{LauncherApp, RunningGame, Tab, dialogs::Dialog};
-use crate::jobs::{Finish, Job, JobHandle};
+use crate::{
+    desktop::{About, Notice, NoticeButton, Signal},
+    jobs::{Finish, Job, JobHandle},
+};
 
 /// Mod の更新を裏で調べる処理の名前。
 pub(super) const CHECK_MODS: &str = "Mod の更新の確認";
@@ -44,6 +47,7 @@ impl LauncherApp {
         match error {
             Error::Cancelled => {}
             Error::NoCredentials | Error::LoginRejected => {
+                self.tell_result("Mod Portal", error.to_string());
                 self.dialog = Some(Dialog::Login(error.to_string()));
             }
             error => self.show_error(error.to_string()),
@@ -170,12 +174,23 @@ impl LauncherApp {
         if !exit.is_success()
             && let Some(profile) = self.profiles.iter().find(|p| p.id == profile_id)
         {
+            let name = profile.name().to_owned();
             let log = profile.log_file();
-            self.dialog = Some(Dialog::GameFailed {
-                code: exit.code.unwrap_or_default(),
-                reason: launch::crash_reason(&log),
-                log,
+            let code = exit.code.unwrap_or_default();
+            let reason = launch::crash_reason(&log);
+            let open_log = Signal::OpenLog(profile_id.to_owned());
+            self.tell(Notice {
+                about: About::Game,
+                title: "Factorio の異常終了".to_owned(),
+                body: match &reason {
+                    Some(reason) => format!("{name}\n{reason}"),
+                    None => format!("{name}\n終了コード {code}"),
+                },
+                button: log
+                    .is_file()
+                    .then_some(NoticeButton::Signal("ログを開く", open_log)),
             });
+            self.dialog = Some(Dialog::GameFailed { code, log, reason });
         }
     }
 
@@ -324,6 +339,7 @@ impl LauncherApp {
                 enable.dedup();
                 disable = off;
             }
+            self.tell_result("Mod の変更", "確認を待っています");
             self.dialog = Some(Dialog::ConfirmPlan {
                 target,
                 plan,

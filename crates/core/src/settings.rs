@@ -13,8 +13,14 @@ pub struct Settings {
     /// 手動で指定した `factorio.exe`。`None` なら自動検出の結果を使う。
     pub factorio_exe: Option<PathBuf>,
 
-    /// 起動したときに、ランチャーの新しいバージョンがないか確かめる。
+    /// 起動したとき（常駐しているなら、その後もときどき）に、ランチャーの新しいバージョンがないか確かめる。
     pub check_updates: bool,
+
+    /// ウィンドウを閉じても終わらずに、トレイに常駐する。
+    pub resident: bool,
+
+    /// 常駐していることを、もう知らせたか。初めてウィンドウを閉じたときにだけ知らせる。
+    pub told_resident: bool,
 }
 
 impl Default for Settings {
@@ -22,6 +28,8 @@ impl Default for Settings {
         Self {
             factorio_exe: None,
             check_updates: true,
+            resident: true,
+            told_resident: false,
         }
     }
 }
@@ -67,6 +75,8 @@ mod tests {
         let settings = Settings {
             factorio_exe: Some(PathBuf::from(r"D:\Games\Factorio\bin\x64\factorio.exe")),
             check_updates: false,
+            resident: false,
+            told_resident: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);

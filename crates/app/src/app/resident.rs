@@ -1,0 +1,141 @@
+//! トレイへの常駐と、ウィンドウを見ていない間の知らせ。
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, ViewportCommand};
+use factorio_launcher_core::{instance::FirstInstance, os};
+
+use super::{CHECK_APP, LauncherApp, dialogs::Dialog};
+use crate::desktop::{About, Desktop, Notice, NoticeButton, Signal};
+
+/// 常駐している間に、ランチャーの更新を確かめる間隔。
+const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+impl LauncherApp {
+    /// トレイと通知を用意し、2 つ目に起動されたランチャーからの合図を受け取り始める。
+    pub fn connect_desktop(&mut self, first: Option<FirstInstance>) {
+        let desktop = Desktop::new(&self.ctx, &self.data_dir);
+        if let Some(first) = first {
+            let sender = desktop.sender();
+            first.listen(move |request| sender.send(request));
+        }
+        self.desktop = Some(desktop);
+        self.apply_resident();
+    }
+
+    /// 常駐の設定に合わせて、トレイのアイコンを出すか片付ける。
+    pub(super) fn apply_resident(&mut self) {
+        let scale = self
+            .ctx
+            .native_pixels_per_point()
+            .unwrap_or_else(|| self.ctx.pixels_per_point());
+        if let Some(desktop) = &mut self.desktop {
+            desktop.set_tray(self.settings.resident, scale);
+        }
+    }
+
+    /// 届いた合図に応える。
+    pub(super) fn handle_signals(&mut self) {
+        while let Some(signal) = self.desktop.as_ref().and_then(Desktop::next_signal) {
+            match signal {
+                Signal::Show => self.show_window(),
+                Signal::Quit => self.quit(),
+                Signal::OpenLog(id) => {
+                    let profile = self.profiles.iter().find(|p| p.id == id);
+                    match profile.map(|p| os::open(&p.log_file())) {
+                        Some(Ok(())) => {}
+                        Some(Err(e)) => {
+                            self.show_window();
+                            self.dialog = Some(Dialog::Error(e.to_string()));
+                        }
+                        // 通知を出した後に、プロファイルが消されている
+                        None => self.show_window(),
+                    }
+                }
+            }
+        }
+    }
+
+    /// ウィンドウを、隠れていても最小化されていても手前に出す。
+    fn show_window(&mut self) {
+        self.in_tray = false;
+        for command in [
+            ViewportCommand::Visible(true),
+            ViewportCommand::Minimized(false),
+            ViewportCommand::Focus,
+        ] {
+            self.ctx.send_viewport_cmd(command);
+        }
+        // 知らせたことは、ウィンドウを見れば分かる
+        if let Some(desktop) = &mut self.desktop {
+            desktop.clear_notices();
+        }
+    }
+
+    /// 常駐していても、ランチャーを終わらせる。
+    fn quit(&mut self) {
+        self.quitting = true;
+        self.ctx.send_viewport_cmd(ViewportCommand::Close);
+        // 閉じる命令は、次に動いたときに効く
+        self.ctx.request_repaint();
+    }
+
+    /// ウィンドウを閉じられたら、終わる代わりにトレイに隠す。
+    ///
+    /// 隠れているウィンドウを閉じようとするのは、利用者ではなくほかのプログラム（インストーラーなど）なので、
+    /// そのときは終わる。
+    pub(super) fn hide_on_close(&mut self, ctx: &egui::Context) {
+        let has_tray = self.desktop.as_ref().is_some_and(Desktop::has_tray);
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if !closing || !has_tray || self.quitting || self.in_tray {
+            return;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        self.in_tray = true;
+        if !self.settings.told_resident
+            && let Some(desktop) = &mut self.desktop
+        {
+            desktop.notify(&Notice {
+                about: About::Resident,
+                title: "トレイで動いています".to_owned(),
+                body: String::new(),
+                button: Some(NoticeButton::Signal("終了する", Signal::Quit)),
+            });
+            self.settings.told_resident = true;
+            self.save_settings();
+        }
+    }
+
+    /// ウィンドウを見ていない間に起きたことを、Windows の通知で知らせる。
+    pub(super) fn tell(&mut self, notice: Notice) {
+        if !self.focused
+            && let Some(desktop) = &mut self.desktop
+        {
+            desktop.notify(&notice);
+        }
+    }
+
+    /// [`tell`](Self::tell) の、ボタンのないもの。
+    pub(super) fn tell_result(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.tell(Notice {
+            about: About::Job,
+            title: title.into(),
+            body: body.into(),
+            button: None,
+        });
+    }
+
+    /// 動かしたままでも新しいバージョンに気付けるよう、ときどき確かめ直す。
+    pub(super) fn recheck_app_update(&mut self) {
+        if !self.settings.check_updates || self.is_working(CHECK_APP) {
+            return;
+        }
+        let since_last = self.checked_update_at.as_ref().map(Instant::elapsed);
+        match since_last.and_then(|elapsed| CHECK_INTERVAL.checked_sub(elapsed)) {
+            // 隠れている間は誰も描き直しを頼まないので、次に確かめる時刻に起こしてもらう
+            Some(left) => self.ctx.request_repaint_after(left),
+            None => self.check_app_update(false),
+        }
+    }
+}
