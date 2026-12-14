@@ -1,15 +1,16 @@
 //! 時間のかかる操作（起動・Mod の追加・取り込み・複製）と、その結果の反映。
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use factorio_launcher_core::{
-    Error, GameExit, GameProcess, LaunchContext, LaunchTarget, MainData, Profile, Result,
-    SaveHeader, Server, format, icon,
+    Error, FactorioInstall, GameExit, GameProcess, LaunchContext, LaunchTarget, MainData, Profile,
+    Result, SaveHeader, Server, format, icon,
     import::{self, ImportOptions},
     launch,
     mods::{Installer, Plan, ProfileMods, Wanted, install, plan, settings},
     portal::Credentials,
     saves,
+    steam::{self, ClientState},
 };
 
 use super::{LauncherApp, RunningGame, Tab, dialogs::Dialog};
@@ -17,6 +18,9 @@ use crate::{
     desktop::{About, Notice, NoticeButton, Signal},
     jobs::{Finish, Job, JobHandle},
 };
+
+/// Steam の起動を頼んでから、動き出すのを待つ時間。動き出した後のログインは、時間を区切らずに待つ。
+const STEAM_START_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Mod の更新を裏で調べる処理の名前。
 pub(super) const CHECK_MODS: &str = "Mod の更新の確認";
@@ -110,13 +114,55 @@ impl LauncherApp {
             }
         }
 
-        let mut profile = profile;
+        if install.is_steam_build() && steam::client_state() != ClientState::Ready {
+            return self.start_steam_then_launch(install, profile, target);
+        }
+        self.launch(&install, profile, &target);
+    }
+
+    /// Steam が止まっていれば起動し、ログインを待ってから Factorio を起動する。
+    ///
+    /// Steam なしでも遊べるが、Steam Cloud（ログイン情報・ブループリント・実績）が使われない。
+    /// Steam が動き出さなければ、そのまま起動して知らせる。
+    fn start_steam_then_launch(
+        &mut self,
+        install: FactorioInstall,
+        profile: Profile,
+        target: LaunchTarget,
+    ) {
+        self.run_foreground("Steam の起動", move |job| {
+            let result = steam::ensure_running(STEAM_START_TIMEOUT, job.cancel_flag(), &|login| {
+                let text = if login {
+                    "Steam のログインを待っています"
+                } else {
+                    "Steam が起動するのを待っています"
+                };
+                job.report(text, None);
+            });
+            Box::new(move |app| {
+                let without_steam = match result {
+                    Ok(true) => None,
+                    Err(Error::Cancelled) => return,
+                    Ok(false) => Some("Steam なしで起動しました".to_owned()),
+                    Err(e) => Some(format!("Steam なしで起動しました（{e}）")),
+                };
+                app.launch(&install, profile, &target);
+                // 起動すると前の知らせは消えるので、その後に出す
+                if let Some(text) = without_steam {
+                    app.notify(text);
+                }
+            })
+        });
+    }
+
+    /// 起動して、終了を裏で待つ。
+    fn launch(&mut self, install: &FactorioInstall, mut profile: Profile, target: &LaunchTarget) {
         let ctx = LaunchContext {
-            install: &install,
+            install,
             data_dir: &self.data_dir,
             main: self.main.as_ref(),
         };
-        match launch::launch(ctx, &mut profile, &target) {
+        match launch::launch(ctx, &mut profile, target) {
             Ok(process) => {
                 self.toast = None;
                 self.watch_game(&profile, process);

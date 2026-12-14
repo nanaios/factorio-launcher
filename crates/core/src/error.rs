@@ -43,6 +43,9 @@ pub enum Error {
     #[error("Factorio がすでに起動しています")]
     AlreadyRunning,
 
+    #[error("Steam が見つかりません")]
+    SteamNotFound,
+
     #[error("セーブ {} が見つかりません", .0.display())]
     SaveNotFound(PathBuf),
 
