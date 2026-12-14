@@ -17,6 +17,7 @@ mod profile_settings;
 mod profile_view;
 mod resident;
 mod saves_tab;
+mod self_update;
 
 use std::{
     collections::HashMap,
@@ -30,7 +31,7 @@ use eframe::egui::{
     PointerButton, Popup, RawInput, Rect, Sense, Ui, vec2,
 };
 use factorio_launcher_core::{
-    APP_NAME, DataDir, FactorioInstall, GameProcess, InstallSource, MainData, PlayEntry, Profile,
+    DataDir, FactorioInstall, GameProcess, InstallSource, MainData, PlayEntry, Profile,
     ProfileStore, Settings, Version, factorio,
     mods::{ModCache, ProfileMods},
     os,
@@ -39,7 +40,7 @@ use factorio_launcher_core::{
 };
 
 use crate::{
-    desktop::{About, Desktop, Notice, NoticeButton},
+    desktop::Desktop,
     icons::{self, Icon},
     images::Images,
     jobs::Job,
@@ -198,6 +199,8 @@ impl LauncherApp {
             had_focus: false,
             ignore_clicks_until: 0.0,
         };
+        // 前の更新で落としたインストーラーは、もう要らない
+        update::remove_downloads();
         app.detect_factorio();
         app.reload_profiles();
         app.attach_running_game();
@@ -529,34 +532,6 @@ impl LauncherApp {
             let layer = LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_target"));
             widgets::paint_drop_target(&ctx.layer_painter(layer), rect);
         }
-    }
-
-    /// ランチャーの新しいバージョンを裏で調べる。`asked` は、利用者がボタンを押したとき。
-    fn check_app_update(&mut self, asked: bool) {
-        self.checked_update_at = Some(Instant::now());
-        let job = Job::spawn(&self.ctx, CHECK_APP, move |_| {
-            let result = update::check();
-            Box::new(move |app| match result {
-                Ok(Some(update)) => app.found_app_update(update),
-                Ok(None) => app.app_is_latest = true,
-                Err(e) if asked => app.show_error(e.to_string()),
-                // 起動したときの確認は、オフラインでも邪魔をしない
-                Err(_) => {}
-            })
-        });
-        self.background.push(job);
-    }
-
-    fn found_app_update(&mut self, update: AppUpdate) {
-        if self.app_update.as_ref() != Some(&update) {
-            self.tell(Notice {
-                about: About::AppUpdate,
-                title: format!("{APP_NAME} {} が公開されました", update.version),
-                body: String::new(),
-                button: Some(NoticeButton::Url("入手", update.url.clone())),
-            });
-        }
-        self.app_update = Some(update);
     }
 
     /// その名前の処理が裏で動いているか。

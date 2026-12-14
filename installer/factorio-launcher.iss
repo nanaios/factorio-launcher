@@ -82,13 +82,23 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#ExeName}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#ExeName}"; Tasks: desktopicon; Check: not IsUpdate
 
 [Run]
-Filename: "{app}\{#ExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; 初めて入れるときは、最後の画面のチェックで起動する。ランチャーの「更新する」から何も聞かずに（/SILENT で）
+; 更新したときは、終わらせたランチャーを起動し直す（ShouldLaunch）
+Filename: "{app}\{#ExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall; Check: ShouldLaunch
 
 [Code]
 // すでに入っているものの更新か。
 function IsUpdate: Boolean;
 begin
   Result := WizardForm.PrevAppDir <> '';
+end;
+
+// 最後にランチャーを起動するか。画面を出したときは、最後の画面のチェックに任せる。何も聞かずに入れたときは、
+// 更新なら起動し直す（ランチャーの「更新する」は、/SILENT でこれを動かしてから自分を終わらせる）。
+// 初めて入れたときは起動しない（ほかのツールで何も聞かずに入れたときに、勝手に開かないように）。
+function ShouldLaunch: Boolean;
+begin
+  Result := (not WizardSilent) or IsUpdate;
 end;
 
 // 更新では何も選ばせず、「準備完了」だけを出す（DisableReadyPage は、先にほかの画面を出していなければ効かない）。

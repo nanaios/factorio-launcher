@@ -72,6 +72,10 @@ impl LauncherApp {
                 Signal::Show => self.show_window(),
                 Signal::Quit => self.quit(),
                 Signal::Play(id) => self.play_from_tray(&id),
+                Signal::Update => {
+                    self.show_window();
+                    self.open_app_update();
+                }
                 Signal::OpenLog(id) => {
                     let profile = self.profiles.iter().find(|p| p.id == id);
                     match profile.map(|p| os::open(&p.log_file())) {
@@ -122,7 +126,7 @@ impl LauncherApp {
     }
 
     /// 常駐していても、ランチャーを終わらせる。
-    fn quit(&mut self) {
+    pub(super) fn quit(&mut self) {
         self.quitting = true;
         self.ctx.send_viewport_cmd(ViewportCommand::Close);
         // 閉じる命令は、次に動いたときに効く

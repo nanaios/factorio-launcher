@@ -21,6 +21,8 @@ pub enum Signal {
     OpenLog(String),
     /// この ID のプロファイルで遊ぶ（最後に遊んだものから始める）
     Play(String),
+    /// ランチャーの更新のダイアログを出す
+    Update,
 }
 
 /// 通知に付ける文字列の、[`Signal::OpenLog`] の頭
@@ -38,6 +40,7 @@ impl Signal {
         match self {
             Self::Show => "show".to_owned(),
             Self::Quit => "quit".to_owned(),
+            Self::Update => "update".to_owned(),
             Self::OpenLog(id) => format!("{LOG_PREFIX}{id}"),
             Self::Play(id) => format!("{PLAY_PREFIX}{id}"),
         }
@@ -51,6 +54,8 @@ impl Signal {
             Self::Play(id.to_owned())
         } else if action == "quit" {
             Self::Quit
+        } else if action == "update" {
+            Self::Update
         } else {
             Self::Show
         }
