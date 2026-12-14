@@ -135,8 +135,28 @@ Mod の zip はハードリンク、セーブはコピーにする。
    `HKCU\Software\Valve\Steam` の `SteamPath`）にある `steamapps\libraryfolders.vdf` からライブラリを列挙し、
    `steamapps\common\Factorio\bin\x64\factorio.exe` を探す（確認済み: Steam 版 2.1.25）
    - `SteamPath` は `c:/program files (x86)/steam` のように小文字・スラッシュ区切りで入っているので、既定のパスを先に試す
-3. スタンドアロン: `C:\Program Files\Factorio\bin\x64\factorio.exe`（`%ProgramFiles%` も見る）
-4. レジストリのアンインストール情報（未実装・未検証）
+3. レジストリのアンインストール情報（`Software\Microsoft\Windows\CurrentVersion\Uninstall` の下）。
+   HKLM の 64 ビット側と 32 ビット側（`WOW6432Node`）、HKCU の 3 か所を見る（HKCU のこのキーは 32 ビットと 64 ビットで分かれていない）
+   - キーの名前か `DisplayName` に `Factorio` が入っている項目を拾い、`InstallLocation` → `Inno Setup: App Path` →
+     `DisplayIcon`（`<インストール先>\bin\x64\Factorio.exe`）の順にインストール先の候補にする。実行ファイルがある最初の候補を使う
+   - 発行元（`Publisher`）では見分けない。公式のインストーラーが書かないため。ランチャー自身（`Factorio Launcher`）も拾うが、
+     実行ファイルがないので外れる
+   - 入手元はキーの名前で見分ける。`Steam App 427520` は Steam、`1238653230_is1` は GOG、ほかはスタンドアロン
+   - Steam の項目は `InstallLocation` が空で、アイコンも Steam のフォルダの `.ico`（確認済み）なので、実際には 2 で見つける
+4. スタンドアロンの既定の場所: `C:\Program Files\Factorio\bin\x64\factorio.exe`（`%ProgramFiles%` も見る）
+
+公式サイトのインストーラーについて分かったこと（デモ版 2.1.23 の `Setup_FactorioDemo_2.1.23.exe` の設定を読んで確認。
+製品版のインストーラーと、実際にインストールしたときのレジストリは未確認）:
+
+- Inno Setup 6.6.1 で作られている。`AppId` が `Factorio` なので、キーは `Factorio_is1` になる
+- 表示名は `AppVerName` の `Factorio version 2.1.23`。`AppPublisher` と `AppVersion` は空なので、`Publisher` と `DisplayVersion` は書かれない
+- 既定のインストール先は `{pf}\Factorio`、64 ビットモード（`x64`）。アイコンは `{app}\bin\x64\Factorio.exe`
+- 管理者の権限で入れ（`PrivilegesRequired=admin`）、ユーザーごとのインストールは選べないように読めた。そうなら
+  キーは HKLM の 64 ビット側にできる（推測。設定の並びから読んだので、外れていても 3 か所とも見るので困らない）
+- 配られているのは zip で、中にインストーラー本体（数 MB）とデータ（`-1.bin`）が分かれて入っている
+
+zip 版はレジストリに何も書かないので、既定の場所以外に置いたときは設定で `factorio.exe` を選んでもらう。
+GOG 版のキー（`1238653230_is1`）は、GOG のインストーラーが Inno Setup で `<製品 ID>_is1` になることからの推測で、未確認。
 
 同じ実行ファイルが複数の経路で見つかったら 1 つにまとめる。設定では見つかったものを並べ、選んだものを使う。
 いちばん先に見つかるものを選んだときは、パスを覚えずに毎回探す。手動指定したパスに Factorio がないときは

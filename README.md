@@ -24,7 +24,9 @@ Rust + [egui](https://github.com/emilk/egui) 製で、UI は Factorio のゲー�
 ## 動作環境
 
 - Windows 10 / 11（Linux / macOS は後回し）
-- Factorio 2.x（Steam 版 2.1 で確認。スタンドアロン版は未確認）
+- Factorio 2.x（Steam 版 2.1 で確認）
+  - 公式サイトのインストーラーで入れたものと GOG 版は、Windows のレジストリから場所を見つけます（実機では未確認）
+  - zip 版を `C:\Program Files\Factorio` 以外に置いたときは、設定の「Factorio」のボタンから「ほかの場所を選ぶ」で `factorio.exe` を選んでください
 
 ## インストール
 
