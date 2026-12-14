@@ -207,7 +207,7 @@ fn library_paths(vdf_text: &str) -> Vec<PathBuf> {
 }
 
 /// Steam のインストール先の候補。
-fn steam_install_dirs() -> Vec<PathBuf> {
+pub(crate) fn steam_install_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(windows)]
     {

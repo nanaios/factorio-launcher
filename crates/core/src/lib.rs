@@ -25,6 +25,7 @@ pub mod saves;
 pub mod server;
 pub mod settings;
 mod shared;
+pub mod steam;
 pub mod update;
 mod vdf;
 mod version;
