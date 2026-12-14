@@ -56,7 +56,8 @@ pub(super) struct TrayMenu {
 
 /// メニューで選ばれたこと。
 enum Choice {
-    Play(Profile),
+    /// この ID のプロファイルで遊ぶ
+    Play(String),
     Open,
     Quit,
     /// 何も選ばずに閉じる
@@ -114,7 +115,7 @@ impl LauncherApp {
         // 次に描くときにメニューのウィンドウを片付ける
         ctx.request_repaint();
         match choice {
-            Choice::Play(profile) => self.play_from_tray(profile),
+            Choice::Play(id) => self.play_from_tray(&id),
             Choice::Open => self.show_window(),
             Choice::Quit => self.quit(),
             Choice::Close => {}
@@ -158,7 +159,7 @@ impl LauncherApp {
                     ui.set_width(ui.available_width());
                     for profile in profiles {
                         if self.tray_menu_row(ui, profile, can_play) {
-                            choice = Some(Choice::Play(profile.clone()));
+                            choice = Some(Choice::Play(profile.id.clone()));
                         }
                     }
                 });
@@ -215,12 +216,12 @@ impl LauncherApp {
     }
 
     /// トレイのメニューで選ばれたプロファイルで、最初の画面の「プレイ」と同じように遊ぶ。
-    fn play_from_tray(&mut self, profile: Profile) {
+    fn play_from_tray(&mut self, id: &str) {
         // メニューを開いている間に、消されたか、ほかの処理が始まった
-        let exists = self.profiles.iter().any(|p| p.id == profile.id);
-        if !exists || self.foreground.is_some() {
+        let profile = self.profiles.iter().find(|p| p.id == id).cloned();
+        let Some(profile) = profile.filter(|_| self.foreground.is_none()) else {
             return self.show_window();
-        }
+        };
         // 確かめることやエラーがあれば、隠れていても見えるようにウィンドウを出す
         let open = self.dialog.take();
         self.play_latest(profile);
