@@ -7,6 +7,10 @@
 //! ランチャーのウィンドウが隠れていると `App::ui` は呼ばれないので、開くときに
 //! `RequestPaintWhileHidden` で 1 回呼ばせる。開いた後は、子のウィンドウが見えている間、
 //! eframe が隠れている親の `App::ui` も呼び続ける。
+//!
+//! ウィンドウは隠して作り、今の大きさで一度描けてから見せる。winit（0.30）は Windows で、
+//! 見えるウィンドウを作ると、大きさと位置を当てる前に既定の場所で見せてしまう。
+//! そのままだと、右クリックのたびに画面の隅に何も描いていない窓が一瞬出る。
 
 use std::{cmp::Reverse, time::Duration};
 
@@ -52,6 +56,10 @@ pub(super) struct TrayMenu {
     focused: bool,
     /// 最後にマウスが乗っていた時刻（egui の時計）。まだ描いていなければ `None`
     touched_at: Option<f64>,
+    /// 隠したまま描いたときの大きさ。この大きさのまま次も描くなら、見せてよい
+    painted: Option<Vec2>,
+    /// もう見せた
+    shown: bool,
 }
 
 /// メニューで選ばれたこと。
@@ -71,16 +79,26 @@ fn menu_id() -> ViewportId {
 impl LauncherApp {
     /// トレイのアイコンが右クリックされた場所（画面の画素）に、メニューを開く。
     pub(super) fn open_tray_menu(&mut self, x: i32, y: i32) {
-        // 開いたまま右クリックし直されたら、高さはそのまま使える
-        let height = self.tray_menu.as_ref().and_then(|menu| menu.height);
-        self.tray_menu = Some(TrayMenu {
-            at: pos2(x as f32, y as f32),
-            height,
-            focused: false,
-            touched_at: None,
-        });
-        self.ctx
-            .send_viewport_cmd_to(menu_id(), ViewportCommand::Focus);
+        let at = pos2(x as f32, y as f32);
+        if let Some(menu) = &mut self.tray_menu {
+            // 開いたまま右クリックし直されたら、そのウィンドウを動かす
+            menu.at = at;
+            menu.focused = false;
+            menu.touched_at = None;
+            if menu.shown {
+                self.ctx
+                    .send_viewport_cmd_to(menu_id(), ViewportCommand::Focus);
+            }
+        } else {
+            self.tray_menu = Some(TrayMenu {
+                at,
+                height: None,
+                focused: false,
+                touched_at: None,
+                painted: None,
+                shown: false,
+            });
+        }
         // ウィンドウが隠れていても、次は `App::ui` を呼んでもらう
         self.ctx
             .send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
@@ -97,6 +115,11 @@ impl LauncherApp {
             menu.height
                 .unwrap_or_else(|| estimated_height(profiles.len())),
         );
+        // 前に隠したまま同じ大きさで描けていれば、今回の分を描いてから見せる
+        let painted = menu
+            .painted
+            .is_some_and(|p| (p - size).abs().max_elem() < 0.5);
+        let visible = menu.shown || painted;
         let builder = ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_decorations(false)
@@ -104,11 +127,15 @@ impl LauncherApp {
             .with_taskbar(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_active(true)
+            .with_visible(visible)
             .with_inner_size(size)
             .with_position(place(ctx, menu.at, size));
         let choice = ctx
             .show_viewport_immediate(menu_id(), builder, |ui, _| self.tray_menu_ui(ui, &profiles));
         let Some(choice) = choice else {
+            if let Some(menu) = &mut self.tray_menu {
+                reveal(ctx, menu, size, visible);
+            }
             return;
         };
         self.tray_menu = None;
@@ -230,6 +257,22 @@ impl LauncherApp {
         } else {
             self.dialog = open;
         }
+    }
+}
+
+/// 隠したまま描いた後は、もう 1 回描いて見せる。見せたら、フォーカスを渡す。
+fn reveal(ctx: &egui::Context, menu: &mut TrayMenu, size: Vec2, visible: bool) {
+    if visible {
+        if !menu.shown {
+            menu.shown = true;
+            // winit は、見えないウィンドウにはフォーカスを渡さない
+            ctx.send_viewport_cmd_to(menu_id(), ViewportCommand::Focus);
+        }
+    } else {
+        menu.painted = Some(size);
+        // 子のウィンドウも隠れているので、頼まないと `App::ui` は呼ばれない
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_repaint();
     }
 }
 
