@@ -19,7 +19,8 @@ use crate::{
     jobs::{Finish, Job, JobHandle},
 };
 
-/// Steam の起動を頼んでから、動き出すのを待つ時間。動き出した後のログインは、時間を区切らずに待つ。
+/// `steam.exe` が見えないまま待つ時間。起動を頼んでも動き出さないか、途中で終わったときに諦める。
+/// `steam.exe` が動いている間（自分の更新やログイン）は、時間を区切らずに待つ。
 const STEAM_START_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Mod の更新を裏で調べる処理の名前。
@@ -131,11 +132,12 @@ impl LauncherApp {
         target: LaunchTarget,
     ) {
         self.run_foreground("Steam の起動", move |job| {
-            let result = steam::ensure_running(STEAM_START_TIMEOUT, job.cancel_flag(), &|login| {
-                let text = if login {
-                    "Steam のログインを待っています"
-                } else {
-                    "Steam が起動するのを待っています"
+            let result = steam::ensure_running(STEAM_START_TIMEOUT, job.cancel_flag(), &|state| {
+                let text = match state {
+                    ClientState::LoggingIn | ClientState::Ready => "Steam のログインを待っています",
+                    ClientState::Stopped | ClientState::Starting => {
+                        "Steam が起動するのを待っています"
+                    }
                 };
                 job.report(text, None);
             });
