@@ -3,6 +3,9 @@
 //! Steam 版の Factorio は、Steam が止まっていても `SteamAppId` を付ければ起動できる。ただしそのときは
 //! Steam Cloud（ログイン情報・ブループリント・実績）が使われない（DESIGN.md 3 章）。
 //! そこで、Steam 版を起動する前に Steam が止まっていれば立ち上げ、ログインが済むまで待つ。
+//!
+//! Steam が動いているかは、レジストリだけでなく `steam.exe` のプロセスでも確かめる。
+//! レジストリの `pid` は、Steam が自分を更新している間はまだ書かれず、落ちたときには古いまま残るため。
 
 use std::{
     path::PathBuf,
@@ -16,12 +19,18 @@ use crate::{Error, Result, error::IoResultExt};
 /// Steam の状態を見に行く間隔。
 const POLL: Duration = Duration::from_millis(500);
 
+/// Steam 本体の実行ファイルの名前。
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLIENT_EXE: &str = "steam.exe";
+
 /// Steam の状態。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientState {
     /// 動いていない
     Stopped,
-    /// 動いているが、まだログインしていない
+    /// `steam.exe` は動いているが、まだ Steam として立ち上がっていない（自分を更新している間など）
+    Starting,
+    /// 立ち上がっているが、まだログインしていない
     LoggingIn,
     /// ログインまで済んでいる。調べられないとき（Windows 以外）もこれにする
     Ready,
@@ -30,7 +39,8 @@ pub enum ClientState {
 /// 今の Steam の状態。
 ///
 /// Windows では、Steam が書くレジストリ `HKCU\Software\Valve\Steam\ActiveProcess` の
-/// `pid`（動いている Steam のプロセス）と `ActiveUser`（ログインしているアカウント）を読む。
+/// `pid`（動いている Steam のプロセス）と `ActiveUser`（ログインしているアカウント）を読み、
+/// 動いている `steam.exe` のプロセスと突き合わせる。
 pub fn client_state() -> ClientState {
     #[cfg(windows)]
     {
@@ -41,7 +51,11 @@ pub fn client_state() -> ClientState {
                 .and_then(|key| key.get_value::<u32, _>(name).ok())
                 .unwrap_or(0)
         };
-        state_from(value("pid"), value("ActiveUser"))
+        state_from(
+            value("pid"),
+            value("ActiveUser"),
+            client_processes().as_deref(),
+        )
     }
     #[cfg(not(windows))]
     {
@@ -49,15 +63,43 @@ pub fn client_state() -> ClientState {
     }
 }
 
-/// レジストリの値から状態を決める。値がなければ 0 として渡す。
+/// 動いている `steam.exe` のプロセス ID。プロセスを調べられなければ `None`。
+#[cfg(windows)]
+fn client_processes() -> Option<Vec<u32>> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let mut system = System::new().ok()?;
+    // 名前と ID だけでよい（プロセスを開いて詳しく調べることはしない）
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    Some(
+        system
+            .processes()
+            .values()
+            .filter(|process| process.name().eq_ignore_ascii_case(CLIENT_EXE))
+            .map(|process| process.pid().as_u32())
+            .collect(),
+    )
+}
+
+/// レジストリの値と、動いている `steam.exe` のプロセス ID から状態を決める。
+///
+/// レジストリの値がなければ 0 として渡す。プロセスを調べられなかったときは `clients` を `None` にし、
+/// レジストリだけで決める。
 #[cfg_attr(not(windows), allow(dead_code))]
-fn state_from(pid: u32, active_user: u32) -> ClientState {
-    if pid == 0 {
-        ClientState::Stopped
-    } else if active_user == 0 {
-        ClientState::LoggingIn
+fn state_from(pid: u32, active_user: u32, clients: Option<&[u32]>) -> ClientState {
+    // 落ちたり PC ごと止まったりすると、終わった Steam の pid がそのまま残る
+    let registered = pid != 0 && clients.is_none_or(|clients| clients.contains(&pid));
+    if registered {
+        if active_user == 0 {
+            ClientState::LoggingIn
+        } else {
+            ClientState::Ready
+        }
+    } else if clients.is_some_and(|clients| !clients.is_empty()) {
+        // 起動したばかりや、自分を更新している間は、まだ pid が書かれていない
+        ClientState::Starting
     } else {
-        ClientState::Ready
+        ClientState::Stopped
     }
 }
 
@@ -105,13 +147,14 @@ fn client_exe() -> Option<PathBuf> {
 
 /// Steam が止まっていれば起動し、ログインが済むまで待つ。
 ///
-/// 起動を頼んでから `start_timeout` の間に Steam が動き出さなければ `Ok(false)` を返す。
-/// 動き出した後は、ログインの画面で利用者が操作していることがあるので、時間を区切らずに待つ。
-/// `cancel` が真になったら [`Error::Cancelled`]。`waiting` には、ログインを待ち始めたら `true` を渡す。
+/// `steam.exe` が見えない状態が `start_timeout` 続いたら（起動を頼んでも動き出さない、途中で終わった）
+/// `Ok(false)` を返す。`steam.exe` が動いている間は、自分を更新していたり、ログインの画面で利用者が
+/// 操作していたりすることがあるので、時間を区切らずに待つ。
+/// `cancel` が真になったら [`Error::Cancelled`]。`waiting` には、状態が変わるたびにその状態を渡す。
 pub fn ensure_running(
     start_timeout: Duration,
     cancel: &AtomicBool,
-    waiting: &dyn Fn(bool),
+    waiting: &dyn Fn(ClientState),
 ) -> Result<bool> {
     wait_for(
         client_state,
@@ -130,7 +173,7 @@ fn wait_for(
     start_timeout: Duration,
     poll: Duration,
     cancel: &AtomicBool,
-    waiting: &dyn Fn(bool),
+    waiting: &dyn Fn(ClientState),
 ) -> Result<bool> {
     let mut current = state();
     if current == ClientState::Ready {
@@ -139,15 +182,17 @@ fn wait_for(
     if current == ClientState::Stopped {
         start()?;
     }
-    let started = Instant::now();
+    // 最後に Steam が見えた時刻。起動を頼んだ時刻から数え始める
+    let mut seen = Instant::now();
     let mut told = None;
     loop {
-        let logging_in = current == ClientState::LoggingIn;
-        if told != Some(logging_in) {
-            waiting(logging_in);
-            told = Some(logging_in);
+        if told != Some(current) {
+            waiting(current);
+            told = Some(current);
         }
-        if current == ClientState::Stopped && started.elapsed() >= start_timeout {
+        if current != ClientState::Stopped {
+            seen = Instant::now();
+        } else if seen.elapsed() >= start_timeout {
             return Ok(false);
         }
         if cancel.load(Ordering::Relaxed) {
@@ -169,11 +214,37 @@ mod tests {
 
     #[test]
     fn state_comes_from_pid_and_user() {
-        assert_eq!(state_from(0, 0), ClientState::Stopped);
+        let running: &[u32] = &[4242];
+        assert_eq!(state_from(0, 0, Some(&[])), ClientState::Stopped);
         // 終わったときに pid だけが消えても、止まっているとみなす
-        assert_eq!(state_from(0, 12345), ClientState::Stopped);
-        assert_eq!(state_from(4242, 0), ClientState::LoggingIn);
-        assert_eq!(state_from(4242, 12345), ClientState::Ready);
+        assert_eq!(state_from(0, 12345, Some(&[])), ClientState::Stopped);
+        assert_eq!(state_from(4242, 0, Some(running)), ClientState::LoggingIn);
+        assert_eq!(state_from(4242, 12345, Some(running)), ClientState::Ready);
+    }
+
+    #[test]
+    fn stale_registry_is_not_trusted() {
+        // Steam を動かしたまま PC を切ると、終わった Steam の pid とアカウントが残る
+        assert_eq!(state_from(12300, 12345, Some(&[])), ClientState::Stopped);
+        // その pid がほかのプロセスに使い回されていても、steam.exe でなければ同じ
+        assert_eq!(
+            state_from(12300, 12345, Some(&[3952])),
+            ClientState::Starting
+        );
+    }
+
+    #[test]
+    fn steam_without_pid_is_starting() {
+        // 起動したばかりや、自分を更新している間は、steam.exe がいても pid がまだない
+        assert_eq!(state_from(0, 0, Some(&[3952])), ClientState::Starting);
+        assert_eq!(state_from(0, 0, Some(&[3952, 4000])), ClientState::Starting);
+    }
+
+    #[test]
+    fn registry_alone_when_processes_are_unknown() {
+        assert_eq!(state_from(0, 0, None), ClientState::Stopped);
+        assert_eq!(state_from(4242, 0, None), ClientState::LoggingIn);
+        assert_eq!(state_from(4242, 12345, None), ClientState::Ready);
     }
 
     /// 決まった順に状態を返す。最後のものを繰り返す。
@@ -191,7 +262,7 @@ mod tests {
         list: &[ClientState],
         timeout: Duration,
         poll: Duration,
-    ) -> (Result<bool>, bool, Vec<bool>) {
+    ) -> (Result<bool>, bool, Vec<ClientState>) {
         let started = Cell::new(false);
         let told = RefCell::new(Vec::new());
         let result = wait_for(
@@ -203,7 +274,7 @@ mod tests {
             timeout,
             poll,
             &AtomicBool::new(false),
-            &|logging_in| told.borrow_mut().push(logging_in),
+            &|state| told.borrow_mut().push(state),
         );
         (result, started.get(), told.into_inner())
     }
@@ -220,19 +291,60 @@ mod tests {
     fn stopped_steam_is_started_and_waited_for() {
         use ClientState::*;
         let (result, started, told) = run(
-            &[Stopped, Stopped, LoggingIn, LoggingIn, Ready],
+            &[Stopped, Stopped, Starting, LoggingIn, LoggingIn, Ready],
             Duration::from_secs(60),
             Duration::ZERO,
         );
         assert!(result.unwrap());
         assert!(started);
-        assert_eq!(told, [false, true]);
+        assert_eq!(told, [Stopped, Starting, LoggingIn]);
     }
 
     #[test]
-    fn logging_in_steam_is_not_started_again() {
+    fn updating_steam_is_waited_for_beyond_the_timeout() {
+        use ClientState::*;
+        // 自分を更新している steam.exe は、時間を過ぎても待つ（1 回待つごとに、区切りの時間を過ぎる）
+        let (result, started, _) = run(
+            &[Stopped, Starting, Starting, Starting, LoggingIn, Ready],
+            Duration::from_millis(50),
+            Duration::from_millis(60),
+        );
+        assert!(result.unwrap());
+        assert!(started);
+    }
+
+    #[test]
+    fn short_gap_while_restarting_is_not_giving_up() {
+        use ClientState::*;
+        // 更新を当てた後、steam.exe が自分を起動し直す間だけ見えなくなる
+        let (result, _, _) = run(
+            &[Stopped, Starting, Starting, Stopped, Starting, Ready],
+            Duration::from_millis(150),
+            Duration::from_millis(60),
+        );
+        assert!(result.unwrap());
+    }
+
+    #[test]
+    fn gives_up_when_steam_goes_away() {
+        use ClientState::*;
+        // 動き出した後に終わってしまったら、見えなくなってから区切りの時間で諦める
+        let (result, _, told) = run(
+            &[Stopped, Starting, Stopped],
+            Duration::from_millis(50),
+            Duration::from_millis(30),
+        );
+        assert!(!result.unwrap());
+        assert_eq!(told, [Stopped, Starting, Stopped]);
+    }
+
+    #[test]
+    fn running_steam_is_not_started_again() {
         use ClientState::*;
         let (result, started, _) = run(&[LoggingIn, Ready], Duration::ZERO, Duration::ZERO);
+        assert!(result.unwrap());
+        assert!(!started);
+        let (result, started, _) = run(&[Starting, Ready], Duration::ZERO, Duration::ZERO);
         assert!(result.unwrap());
         assert!(!started);
     }
