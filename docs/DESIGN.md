@@ -103,9 +103,11 @@ write-data=C:\Users\<user>\AppData\Roaming\factorio-launcher\profiles\<id>
   - Steam の状態は、Steam が書くレジストリ `HKCU\Software\Valve\Steam\ActiveProcess` の `pid`（動いている Steam のプロセス）と
     `ActiveUser`（ログインしているアカウント。していなければ 0）で見る。`steam.exe` の場所は `HKCU\Software\Valve\Steam` の `SteamExe`
   - レジストリの `pid` は、動いている `steam.exe` のプロセスと突き合わせてから信じる（`sysinfo` で名前と ID だけを読む）。
-    Steam を動かしたまま PC を切ると、Steam は後始末できずに終わり、`pid` と `ActiveUser` が前の値のまま残る（2026-12-17、実機で確認。
-    `bootstrap_log.txt` に `Shutdown` の行がなく、イベントログに「シャットダウンが拒否されました: steam.exe」）。
-    レジストリだけを見ていた v0.4.1 までは、これを「ログイン済み」と取り違えて Steam を起動せずに Factorio を始めていた
+    Steam を動かしたまま PC を切ると、Steam は後始末できずに終わり、`pid` と `ActiveUser` が前の値のまま残るとみている。
+    2026-12-17 の実機では、PC を切ったときの `bootstrap_log.txt` に `Shutdown` の行がなく、イベントログに
+    「シャットダウンが拒否されました: steam.exe」があった。PC を起動し直してプレイを押すと、v0.4.1 は Steam を起動せずに
+    Factorio を始め、Factorio のログは `Steam is probably not running` だった。そのときのレジストリの値は見られていないが、
+    Steam を強制終了すると `pid` と 0 以外の `ActiveUser` がそのまま残ることは実機で確かめた（2026-12-18）
     - `pid` が生きている `steam.exe` なら、`ActiveUser` で「ログイン待ち」か「済み」かを決める
     - そうでなくても `steam.exe` がいれば「立ち上げ中」（起動した直後や、自分を更新している間はまだ `pid` が書かれない）
     - `steam.exe` がいなければ止まっている。プロセスを読めなかったときは、前のとおりレジストリだけで決める
@@ -115,8 +117,15 @@ write-data=C:\Users\<user>\AppData\Roaming\factorio-launcher\profiles\<id>
     自分を更新していたり、利用者がログインの画面を操作していたりすることがあるので、時間を区切らない
   - Steam は落としておいた自分の更新を次の起動で当てる（2026-12-17 は約 12 秒）。当てた後に自分を起動し直すので、
     その間だけ `steam.exe` が見えなくなることがある。60 秒は最後に見えた時刻から数えるので、ここでは諦めない
-  - 未検証: 前の値が残った状態から Steam を起動したとき、新しい Steam が `pid` を書いてから `ActiveUser` を 0 に戻すか。
-    戻さずにログインの前から 0 以外が残っていれば、ログインが済む前に Factorio を起動することになる
+  - 前の値が残った状態から起動した Steam は、`pid` を書いてから約 0.3 秒、前のアカウントを `ActiveUser` に残す。
+    その後 0 になり、ログインが済むとまた 0 以外になる（2026-12-18、強制終了の後に `-silent` で起動。
+    新しい `steam.exe` が見えてから約 0.2 秒で `pid`、さらに約 0.3 秒で 0、約 0.8 秒でログイン済み）。
+    そこで、待ち始めた後の「ログイン済み」は、その前に「ログイン待ち」（`ActiveUser` が 0）を見たときだけすぐに信じ、
+    見ていなければ 3 秒続くのを確かめてから信じる（0.5 秒ごとに見るので、ログインが速いと 0 を見逃すことがある）。
+    待ち始めたときにもうログイン済みなら、今までどおりすぐに起動する
+  - 実機の確認（2026-12-18、Steam を強制終了して前の値を残した状態から）: ランチャーが `steam.exe -silent` を起動し、
+    Factorio は Steam Cloud を使った（ログに `Cloud player-data.json available`）。Steam が自分の更新を当てる間に待つ動きは、
+    更新がなかったので実機では未確認
   - 2.1.25 で確認: Steam を終了すると `pid` と `ActiveUser` は 0 に戻る。`-silent` で起動してから約 6 秒でログインまで済み、
     すぐに起動した Factorio は Steam API の初期化に成功して Steam Cloud を使った（ログに `Cloud player-data.json available`）
   - 毎回警告を出す案もあったが、Steam 版はふつうなので読まれなくなり、9 章の「画面に説明を書かない」ともぶつかるのでやめた。

@@ -19,6 +19,12 @@ use crate::{Error, Result, error::IoResultExt};
 /// Steam の状態を見に行く間隔。
 const POLL: Duration = Duration::from_millis(500);
 
+/// 待っている間に「ログイン待ち」を一度も見ないまま「ログイン済み」になったとき、それが続くのを確かめる時間。
+///
+/// 前の Steam が後始末できずに終わっていると、新しい Steam は `pid` を書いてから少しの間、前のアカウントを
+/// `ActiveUser` に残したままにする（実機で約 0.3 秒。その後 0 になり、ログインが済むとまた 0 以外になる）。
+const READY_SETTLE: Duration = Duration::from_secs(3);
+
 /// Steam 本体の実行ファイルの名前。
 #[cfg_attr(not(windows), allow(dead_code))]
 const CLIENT_EXE: &str = "steam.exe";
@@ -150,6 +156,7 @@ fn client_exe() -> Option<PathBuf> {
 /// `steam.exe` が見えない状態が `start_timeout` 続いたら（起動を頼んでも動き出さない、途中で終わった）
 /// `Ok(false)` を返す。`steam.exe` が動いている間は、自分を更新していたり、ログインの画面で利用者が
 /// 操作していたりすることがあるので、時間を区切らずに待つ。
+/// 待ち始めた後の「ログイン済み」は、その前に「ログイン待ち」を見たときだけすぐに信じる（[`READY_SETTLE`]）。
 /// `cancel` が真になったら [`Error::Cancelled`]。`waiting` には、状態が変わるたびにその状態を渡す。
 pub fn ensure_running(
     start_timeout: Duration,
@@ -160,6 +167,7 @@ pub fn ensure_running(
         client_state,
         start_client,
         start_timeout,
+        READY_SETTLE,
         POLL,
         cancel,
         waiting,
@@ -171,6 +179,7 @@ fn wait_for(
     state: impl Fn() -> ClientState,
     start: impl FnOnce() -> Result<()>,
     start_timeout: Duration,
+    settle: Duration,
     poll: Duration,
     cancel: &AtomicBool,
     waiting: &dyn Fn(ClientState),
@@ -184,8 +193,25 @@ fn wait_for(
     }
     // 最後に Steam が見えた時刻。起動を頼んだ時刻から数え始める
     let mut seen = Instant::now();
+    // 「ログイン待ち」を見たか。見る前の「ログイン済み」は、前の Steam の値が残っているだけかもしれない
+    let mut saw_login = false;
+    // 「ログイン待ち」を見ないまま「ログイン済み」になった時刻
+    let mut ready_since = None;
     let mut told = None;
     loop {
+        match current {
+            ClientState::Stopped | ClientState::Starting => ready_since = None,
+            ClientState::LoggingIn => {
+                saw_login = true;
+                ready_since = None;
+            }
+            ClientState::Ready => {
+                let since = *ready_since.get_or_insert_with(Instant::now);
+                if saw_login || since.elapsed() >= settle {
+                    return Ok(true);
+                }
+            }
+        }
         if told != Some(current) {
             waiting(current);
             told = Some(current);
@@ -200,9 +226,6 @@ fn wait_for(
         }
         thread::sleep(poll);
         current = state();
-        if current == ClientState::Ready {
-            return Ok(true);
-        }
     }
 }
 
@@ -258,9 +281,19 @@ mod tests {
         }
     }
 
+    /// 状態を `list` の順に返して待つ。`settle` は 0（「ログイン済み」をすぐに信じる）。
     fn run(
         list: &[ClientState],
         timeout: Duration,
+        poll: Duration,
+    ) -> (Result<bool>, bool, Vec<ClientState>) {
+        run_settling(list, timeout, Duration::ZERO, poll)
+    }
+
+    fn run_settling(
+        list: &[ClientState],
+        timeout: Duration,
+        settle: Duration,
         poll: Duration,
     ) -> (Result<bool>, bool, Vec<ClientState>) {
         let started = Cell::new(false);
@@ -272,6 +305,7 @@ mod tests {
                 Ok(())
             },
             timeout,
+            settle,
             poll,
             &AtomicBool::new(false),
             &|state| told.borrow_mut().push(state),
@@ -339,6 +373,57 @@ mod tests {
     }
 
     #[test]
+    fn stale_user_is_not_taken_for_login() {
+        use ClientState::*;
+        // 前の Steam の値が残っていると、新しい Steam が pid を書いた直後は前のアカウントが見え、
+        // その後 0 になってから、ログインが済むとまた 0 以外になる（実機の並び）
+        let (result, started, told) = run_settling(
+            &[Stopped, Starting, Ready, LoggingIn, Ready],
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            Duration::ZERO,
+        );
+        assert!(result.unwrap());
+        assert!(started);
+        assert_eq!(told, [Stopped, Starting, Ready, LoggingIn]);
+    }
+
+    #[test]
+    fn ready_without_login_is_trusted_once_it_lasts() {
+        use ClientState::*;
+        // ログインが速くて「ログイン待ち」を見逃しても、「ログイン済み」が続けば信じる
+        let settle = Duration::from_millis(50);
+        let begun = Instant::now();
+        let (result, _, told) = run_settling(
+            &[Stopped, Starting, Ready],
+            Duration::from_secs(60),
+            settle,
+            Duration::from_millis(20),
+        );
+        assert!(result.unwrap());
+        assert!(begun.elapsed() >= settle);
+        assert_eq!(told, [Stopped, Starting, Ready]);
+    }
+
+    #[test]
+    fn settling_starts_over_when_ready_is_lost() {
+        use ClientState::*;
+        // 「ログイン済み」が途切れたら、続いた時間は数え直す
+        let poll = Duration::from_millis(30);
+        let begun = Instant::now();
+        let (result, _, told) = run_settling(
+            &[Stopped, Ready, Starting, Ready],
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+            poll,
+        );
+        assert!(result.unwrap());
+        assert_eq!(told, [Stopped, Ready, Starting, Ready]);
+        // 数え直さなければ 3 回目、数え直せば 5 回目の待ちの後に信じる
+        assert!(begun.elapsed() >= poll * 5);
+    }
+
+    #[test]
     fn running_steam_is_not_started_again() {
         use ClientState::*;
         let (result, started, _) = run(&[LoggingIn, Ready], Duration::ZERO, Duration::ZERO);
@@ -375,6 +460,7 @@ mod tests {
             || Ok(()),
             Duration::ZERO,
             Duration::ZERO,
+            Duration::ZERO,
             &AtomicBool::new(true),
             &|_| {},
         );
@@ -387,6 +473,7 @@ mod tests {
             || ClientState::Stopped,
             || Err(Error::SteamNotFound),
             Duration::from_secs(60),
+            Duration::ZERO,
             Duration::ZERO,
             &AtomicBool::new(false),
             &|_| {},
